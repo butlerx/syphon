@@ -5,6 +5,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
+use crate::format::prometheus::DecodeError;
+
 /// A request body an HTTP receiver couldn't turn into metrics. Its `Display` is
 /// the response body, so each message says what the sender should fix.
 #[derive(Debug, thiserror::Error)]
@@ -12,12 +14,9 @@ pub(crate) enum Rejection {
     /// OTLP/HTTP sent as something other than protobuf.
     #[error("syphon accepts OTLP/HTTP as application/x-protobuf")]
     UnsupportedMediaType,
-    /// Not valid snappy.
-    #[error("body is not snappy-compressed: {0}")]
-    Snappy(#[source] snap::Error),
-    /// Snappy that would decode past the body limit.
-    #[error("snappy body decodes to {0} bytes, over the {limit} byte limit", limit = crate::http::BODY_LIMIT)]
-    TooLarge(usize),
+    /// Not a usable Prometheus remote write body.
+    #[error(transparent)]
+    RemoteWrite(#[from] crate::format::prometheus::DecodeError),
     /// Not a valid protobuf message of the expected type.
     #[error("body is not a valid protobuf message: {0}")]
     Protobuf(#[from] prost::DecodeError),
@@ -37,8 +36,10 @@ impl Rejection {
     fn status(&self) -> StatusCode {
         match self {
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Snappy(_) | Self::Protobuf(_) | Self::Exposition(_) => StatusCode::BAD_REQUEST,
+            Self::RemoteWrite(DecodeError::TooLarge { .. }) => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::RemoteWrite(_) | Self::Protobuf(_) | Self::Exposition(_) => {
+                StatusCode::BAD_REQUEST
+            }
         }
     }
 }

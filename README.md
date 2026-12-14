@@ -25,7 +25,7 @@ With the default config, syphon listens for graphite plaintext on
 `metrics_received.txt`. Send it one:
 
 ```sh
-echo "app.requests 42 $(date +%s)" | nc -q0 127.0.0.1 2003
+echo "app.requests 42 $(date +%s)" | nc -w1 127.0.0.1 2003
 cat metrics_received.txt
 ```
 
@@ -105,8 +105,8 @@ It waits at most `shutdown-timeout` (25s).
 
 ## Recipes
 
-Each recipe is a complete config. A section left out keeps its default, except
-uploaders: a file that lists any uploader gets only those.
+Each recipe is a complete config. A receiver section left out keeps its default; the
+only uploaders are the ones the file lists.
 `syphon --print` shows all of them with comments, and
 [`configs/config.toml`](configs/config.toml) is the same file.
 
@@ -239,8 +239,11 @@ same tables as `[uploader]`:
 listen = "0.0.0.0:9090"     # syphon_uploader_data_point_exported{...} on /metrics
 ```
 
-Each has a description. Prometheus and OpenMetrics output write the dots as
-underscores and add `_total` to counters, with `# HELP` and `# TYPE` lines.
+Each has a description and a unit: `s` for the duration, annotations such as
+`{data_point}` for counts. Prometheus and OpenMetrics output write the dots as
+underscores, end the duration with `_seconds` and counters with `_total`, and
+add `# HELP` and `# TYPE` lines: `syphon_uploader_send_duration_seconds_bucket`,
+`syphon_uploader_retries_total`.
 
 ## How formats map
 
@@ -255,20 +258,28 @@ what its syntax forbids: whitespace and `;` anywhere, `!` `^` `=` in a tag
 name, and a leading `~` in a tag value. `route=/a` stays `route=/a`. Going out to OpenMetrics, characters a metric name can't
 hold become `_`: `app.requests` is served as `app_requests`.
 
-### Types and descriptions
+### Types, descriptions and units
 
 Where a source says what a metric is, syphon keeps it:
 
-| Source | Type | Description |
-|---|---|---|
-| OpenMetrics or Prometheus text | `# TYPE` | `# HELP` |
-| OTLP | gauge; counter for a monotonic cumulative sum; histogram; summary | `description` |
-| StatsD | gauge: every value restarts each interval | none |
-| Internal metrics | counter, gauge or histogram | yes |
-| Graphite, Prometheus remote write | unknown | none |
+| Source | Type | Description | Unit |
+|---|---|---|---|
+| OpenMetrics text | `# TYPE` | `# HELP` | `# UNIT` |
+| Prometheus text | `# TYPE` | `# HELP` | none |
+| OTLP | gauge; counter for a monotonic cumulative sum; histogram; summary | `description` | `unit` |
+| StatsD | gauge: every value restarts each interval | none | none |
+| Internal metrics | counter, gauge or histogram | yes | yes |
+| Graphite, Prometheus remote write | unknown | none | none |
 
 OpenMetrics and Prometheus output write `# HELP` and `# TYPE` per family (none
-for unknown), and counters end in `_total`. OTLP output sends counters as
+for unknown), and counters end in `_total`. A family's name ends with its unit
+as a word, as the OpenTelemetry Prometheus exporter does: `http.server.duration`
+in `s` is `http_server_duration_seconds`, `By/s` is `bytes_per_second`, and
+annotations such as `{request}` are dropped. OpenMetrics output also writes
+`# UNIT` for counters, gauges and unknown types. Histograms and summaries carry
+the unit only in their names, because openmetrics-parser, which syphon's own
+receiver uses, rejects `# UNIT` on them. OTLP output sends the unit as a UCUM
+code, so `seconds` from OpenMetrics becomes `s`. OTLP output sends counters as
 cumulative monotonic sums, and regroups histogram and summary series into real
 data points when all of a point's series are in the same batch; otherwise, and
 for unknown types, it sends gauges. Graphite, carbon gRPC and StatsD output

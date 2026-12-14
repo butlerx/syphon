@@ -19,6 +19,9 @@ pub(crate) struct Metric {
     /// What the series means, where its source said: OpenMetrics `# HELP` or an
     /// OTLP description. Shared by every series of a family.
     pub(crate) description: Option<Arc<str>>,
+    /// Unit of measure, as the source spelled it: a UCUM code from OTLP and
+    /// syphon's own metrics (`s`), a word from OpenMetrics (`seconds`).
+    pub(crate) unit: Option<Arc<str>>,
 }
 
 /// A series' type. Histograms and summaries arrive flattened, Prometheus-style:

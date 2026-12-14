@@ -7,3 +7,4 @@ pub(crate) mod otlp;
 pub(crate) mod prometheus;
 pub(crate) mod proto;
 pub(crate) mod statsd;
+pub(crate) mod unit;

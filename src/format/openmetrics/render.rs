@@ -3,7 +3,10 @@
 use std::{collections::BTreeMap, fmt::Write};
 
 use super::Format;
-use crate::metric::{Kind, Metric};
+use crate::{
+    format::unit,
+    metric::{Kind, Metric},
+};
 
 /// Whether sample lines carry their timestamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +69,8 @@ fn line(out: &mut String, metric_name: &str, metric: &Metric, timestamp: Option<
 /// One sample, placed in its family.
 struct Sample<'a> {
     family: String,
+    /// The unit as a word, which the family name ends with.
+    unit: Option<String>,
     name: String,
     /// The tags that name the point: all but `le` and `quantile`.
     point: BTreeMap<&'a str, &'a str>,
@@ -77,22 +82,28 @@ struct Sample<'a> {
 impl<'a> Sample<'a> {
     fn new(metric: &'a Metric) -> Self {
         let raw = name(&metric.path, Name::Metric);
-        let strip = |suffixes: &[&str]| {
-            suffixes
-                .iter()
-                .find_map(|s| raw.strip_suffix(s))
-                .unwrap_or(&raw)
-                .to_owned()
+        let suffixes: &[&str] = match metric.kind {
+            Kind::Counter => &["_total"],
+            Kind::Histogram => &["_bucket", "_count", "_sum"],
+            Kind::Summary => &["_count", "_sum"],
+            Kind::Gauge | Kind::Unknown => &[],
+        };
+        let (base, suffix) = suffixes
+            .iter()
+            .find_map(|s| raw.strip_suffix(s).map(|base| (base, *s)))
+            .unwrap_or((&raw, ""));
+        // The family name ends with its unit: `request.duration` in seconds is
+        // `request_duration_seconds`, its buckets `..._seconds_bucket`.
+        let unit = metric.unit.as_deref().and_then(unit::word);
+        let family = match &unit {
+            Some(unit) if !base.ends_with(&format!("_{unit}")) => format!("{base}_{unit}"),
+            _ => base.to_owned(),
         };
         // Counter samples end in `_total`, which the family name drops.
-        let (family, name) = match metric.kind {
-            Kind::Counter => {
-                let family = strip(&["_total"]);
-                (family.clone(), format!("{family}_total"))
-            }
-            Kind::Histogram => (strip(&["_bucket", "_count", "_sum"]), raw.clone()),
-            Kind::Summary => (strip(&["_count", "_sum"]), raw.clone()),
-            Kind::Gauge | Kind::Unknown => (raw.clone(), raw.clone()),
+        let name = if metric.kind == Kind::Counter {
+            format!("{family}_total")
+        } else {
+            format!("{family}{suffix}")
         };
         let bound = ["le", "quantile"]
             .iter()
@@ -116,6 +127,7 @@ impl<'a> Sample<'a> {
             .collect();
         Self {
             family,
+            unit,
             name,
             point,
             rank,
@@ -143,9 +155,10 @@ fn type_name(kind: Kind) -> Option<&'static str> {
     }
 }
 
-/// A whole exposition: each family's `# HELP` (if described) and `# TYPE`, then
-/// its samples, one point's together and buckets in `le` order, as both formats
-/// require. A family takes its first sample's kind and description.
+/// A whole exposition: each family's `# HELP` (if described), `# TYPE` and,
+/// in OpenMetrics, `# UNIT`, then its samples, one point's together and buckets
+/// in `le` order, as both formats require. A family takes its first sample's
+/// kind, description and unit.
 pub(crate) fn exposition<'a>(
     metrics: impl IntoIterator<Item = &'a Metric>,
     format: Format,
@@ -166,6 +179,18 @@ pub(crate) fn exposition<'a>(
             }
             if let Some(kind) = type_name(sample.metric.kind) {
                 writeln!(out, "# TYPE {} {kind}", sample.family)
+                    .expect("writing to a String never fails");
+            }
+            // OpenMetrics only. Histograms and summaries keep the unit in their
+            // name but get no `# UNIT`: openmetrics-parser, which syphon's own
+            // receiver uses, rejects units on them.
+            let unit_line = format == Format::OpenMetrics
+                && matches!(
+                    sample.metric.kind,
+                    Kind::Counter | Kind::Gauge | Kind::Unknown
+                );
+            if let (true, Some(unit)) = (unit_line, &sample.unit) {
+                writeln!(out, "# UNIT {} {unit}", sample.family)
                     .expect("writing to a String never fails");
             }
         }
@@ -310,6 +335,34 @@ mod tests {
              # TYPE app_requests counter\n\
              app_requests_total 7\n# EOF\n"
         );
+    }
+
+    #[test]
+    fn units_end_family_names() {
+        let unit = |path, kind, unit: &str| Metric {
+            unit: Some(unit.into()),
+            ..typed(path, &[], 1.0, kind)
+        };
+        let metrics = [
+            unit("sent", Kind::Counter, "By"),
+            unit("rpc_seconds_count", Kind::Histogram, "s"),
+            unit("queue", Kind::Gauge, "{data_point}"),
+        ];
+        let text = exposition(&metrics, Format::OpenMetrics, Timestamps::Omit);
+        assert!(
+            text.contains(
+                "# TYPE sent_bytes counter\n# UNIT sent_bytes bytes\nsent_bytes_total 1\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("# TYPE rpc_seconds histogram\nrpc_seconds_count 1\n"),
+            "{text}"
+        );
+        assert!(text.contains("# TYPE queue gauge\nqueue 1\n"), "{text}");
+        let text = exposition(&metrics, Format::Prometheus, Timestamps::Omit);
+        assert!(!text.contains("# UNIT"), "{text}");
+        assert!(text.contains("sent_bytes_total 1\n"), "{text}");
     }
 
     #[test]

@@ -24,7 +24,10 @@ use opentelemetry_proto::tonic::{
     resource::v1::Resource,
 };
 
-use crate::metric::{Kind, Metric};
+use crate::{
+    format::unit::ucum,
+    metric::{Kind, Metric},
+};
 
 /// `DataPointFlags.FLAG_NO_RECORDED_VALUE`: the point is a gap, not a value.
 const NO_RECORDED_VALUE: u32 = 1;
@@ -52,12 +55,14 @@ pub(crate) fn from_request(request: ExportMetricsServiceRequest, now: u64) -> Ve
 fn from_metric(metric: &OtlpMetric, resource: &Tags, now: u64) -> Vec<Metric> {
     let description: Option<Arc<str>> =
         (!metric.description.is_empty()).then(|| metric.description.as_str().into());
+    let unit: Option<Arc<str>> = (!metric.unit.is_empty()).then(|| metric.unit.as_str().into());
     let series = |kind| Series {
         name: &metric.name,
         resource,
         now,
         kind,
         description: description.clone(),
+        unit: unit.clone(),
     };
     let cumulative = |temporality: i32, kind| {
         if temporality == AggregationTemporality::Cumulative as i32 {
@@ -119,6 +124,7 @@ struct Series<'a> {
     now: u64,
     kind: Kind,
     description: Option<Arc<str>>,
+    unit: Option<Arc<str>>,
 }
 
 impl Series<'_> {
@@ -140,6 +146,7 @@ impl Series<'_> {
             timestamp: seconds(time, self.now),
             kind: self.kind,
             description: self.description.clone(),
+            unit: self.unit.clone(),
         }
     }
 }
@@ -309,6 +316,7 @@ fn number_metric(m: &Metric) -> OtlpMetric {
     OtlpMetric {
         name: m.path.clone(),
         description: description(m),
+        unit: unit(m),
         data: Some(data),
         ..OtlpMetric::default()
     }
@@ -416,6 +424,7 @@ impl Group<'_> {
         Some(OtlpMetric {
             name: family.clone(),
             description: description(count),
+            unit: unit(count),
             data: Some(data),
             ..OtlpMetric::default()
         })
@@ -440,6 +449,11 @@ fn attributes<'a>(
 
 fn description(m: &Metric) -> String {
     m.description.as_deref().unwrap_or_default().to_owned()
+}
+
+/// The unit as a UCUM code, as OTLP expects: `seconds` from OpenMetrics is `s`.
+fn unit(m: &Metric) -> String {
+    m.unit.as_deref().map(ucum).unwrap_or_default().to_owned()
 }
 
 fn nanos(seconds: u64) -> u64 {
@@ -644,6 +658,25 @@ mod tests {
             AggregationTemporality::Cumulative as i32
         );
         assert_eq!(kinds(&from_request(request, NOW))[0].1, Kind::Counter);
+    }
+
+    #[test]
+    fn units_go_out_as_ucum() {
+        let metric = |unit: &str| Metric {
+            path: unit.into(),
+            unit: Some(unit.into()),
+            ..Metric::default()
+        };
+        let request = to_request([&metric("seconds"), &metric("{request}")]);
+        let mut units: Vec<_> = request.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .iter()
+            .map(|m| m.unit.as_str())
+            .collect();
+        units.sort_unstable();
+        assert_eq!(units, ["s", "{request}"]);
+        let back = from_request(request, NOW);
+        assert!(back.iter().any(|m| m.unit.as_deref() == Some("s")));
     }
 
     fn latency() -> OtlpMetric {

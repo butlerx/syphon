@@ -115,6 +115,7 @@ impl Aggregate {
             timestamp: now,
             kind: metric::Kind::Gauge,
             description: None,
+            unit: None,
         };
         let counters = self.counters.drain().map(|(k, v)| metric(&k, "", v));
         let gauges = self.gauges.iter().map(|(k, v)| metric(k, "", *v));

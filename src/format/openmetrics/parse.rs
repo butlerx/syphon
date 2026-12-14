@@ -56,6 +56,8 @@ fn flatten<T: Clone, V: RenderableMetricValue + Clone>(
             let name = family.family_name.clone();
             let description: Option<Arc<str>> =
                 (!family.help.is_empty()).then(|| family.help.as_str().into());
+            let unit: Option<Arc<str>> =
+                (!family.unit.is_empty()).then(|| family.unit.as_str().into());
             family.into_iter_samples().flat_map(move |sample| {
                 let base = labels(&names, &sample);
                 let timestamp = sample
@@ -75,6 +77,7 @@ fn flatten<T: Clone, V: RenderableMetricValue + Clone>(
                             timestamp,
                             kind,
                             description: description.clone(),
+                            unit: unit.clone(),
                         }
                     })
                     .collect::<Vec<_>>()
@@ -209,6 +212,19 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert!(parse("not { metrics", Format::OpenMetrics, NOW).is_err());
+    }
+
+    #[test]
+    fn keeps_units() {
+        let text = "# TYPE sent_bytes counter\n\
+                    # UNIT sent_bytes bytes\n\
+                    sent_bytes_total 3\n\
+                    # EOF\n";
+        let [m] = parse(text, Format::OpenMetrics, NOW)
+            .expect("parses")
+            .try_into()
+            .expect("one metric");
+        assert_eq!(m.unit.as_deref(), Some("bytes"));
     }
 
     #[test]

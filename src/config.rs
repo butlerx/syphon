@@ -1,7 +1,7 @@
 //! The TOML configuration. Every section is optional; missing ones take the defaults.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{path::Path, time::Duration};
+use std::{num::NonZeroUsize, path::Path, time::Duration};
 
 use crate::Error;
 
@@ -254,9 +254,12 @@ impl Default for StatsdReceiver {
 }
 
 /// Every uploader, by protocol. Each protocol can have any number.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Uploaders {
+    /// Metrics each uploader holds while its destination is slow or down. When
+    /// full, the oldest are dropped.
+    pub buffer: NonZeroUsize,
     /// Append graphite lines to a file.
     pub file: Vec<FileUploader>,
     /// carbon-clickhouse's gRPC API.
@@ -273,6 +276,22 @@ pub struct Uploaders {
     pub exporter: Vec<ExporterUploader>,
     /// StatsD gauges over UDP, with DogStatsD tags.
     pub statsd: Vec<NetUploader>,
+}
+
+impl Default for Uploaders {
+    fn default() -> Self {
+        Self {
+            buffer: NonZeroUsize::new(100_000).expect("not zero"),
+            file: Vec::new(),
+            grpc: Vec::new(),
+            tcp: Vec::new(),
+            udp: Vec::new(),
+            otlp: Vec::new(),
+            openmetrics: Vec::new(),
+            exporter: Vec::new(),
+            statsd: Vec::new(),
+        }
+    }
 }
 
 fn enabled() -> bool {

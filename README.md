@@ -22,7 +22,9 @@ so one stream can fan out to several backends.
 | A file, read once at start-up | Append to a file |
 
 An uploader gives each send 10 seconds. A failed send is retried twice, after
-200ms and then 400ms, before the batch is dropped.
+200ms and then 400ms, before the batch is dropped. Meanwhile new metrics queue,
+up to `[uploader] buffer` (100,000) per uploader; past that the oldest are
+dropped.
 
 It also reports its own counters (metrics received, sent, dropped and failed, and
 retries, per receiver and uploader) as graphite metrics.

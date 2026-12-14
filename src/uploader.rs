@@ -14,6 +14,8 @@ mod tcp;
 mod udp;
 
 use std::{
+    collections::VecDeque,
+    num::NonZeroUsize,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -137,15 +139,25 @@ fn stack<S: Sink>(name: &Arc<str>, sink: S, retries: Counter) -> BoxService<Batc
         .service(SinkService(Arc::new(Mutex::new(sink))))
 }
 
-/// A sink plus its filter and counters, ready to run.
+/// A sink plus its filter, queue and counters, ready to run.
 pub(crate) struct Uploader {
     name: Arc<str>,
     service: BoxService<Batch, (), BoxError>,
     filter: Regex,
+    /// Most metrics queued while a send is in flight.
+    buffer: usize,
+    /// The queue has been full since the last batch started; warned once.
+    overflowing: bool,
     sent: Counter,
     dropped: Counter,
     errors: Counter,
 }
+
+/// A send in flight, and how many metrics it carries.
+type Sending = (
+    usize,
+    <BoxService<Batch, (), BoxError> as Service<Batch>>::Future,
+);
 
 impl Uploader {
     pub(crate) fn new(
@@ -165,6 +177,8 @@ impl Uploader {
                 sink,
                 stats.counter(format!("uploader.{name}.retries")),
             ),
+            buffer: Uploaders::default().buffer.get(),
+            overflowing: false,
             sent: stats.counter(format!("uploader.{name}.sent")),
             dropped: stats.counter(format!("uploader.{name}.dropped")),
             errors: stats.counter(format!("uploader.{name}.errors")),
@@ -173,44 +187,67 @@ impl Uploader {
         })
     }
 
+    fn with_buffer(mut self, buffer: NonZeroUsize) -> Self {
+        self.buffer = buffer.get();
+        self
+    }
+
     /// Subscribe to `sender` and start in `tasks`.
     pub(crate) fn spawn(self, sender: &broadcast::Sender<Arc<Metric>>, tasks: &mut JoinSet<()>) {
         tasks.spawn(self.run(sender.subscribe()));
     }
 
-    /// Send everything until the channel closes. Waits for one metric, then takes
-    /// whatever else is already queued, so busy periods go out in large batches.
+    /// Send everything until the channel closes and the queue is empty.
+    ///
+    /// Reading the channel never waits on a send: while one batch is in flight,
+    /// retries included, new metrics queue here, up to `buffer`. The next batch
+    /// takes everything queued, up to `MAX_BATCH`, so a slow destination gets
+    /// larger batches rather than falling behind.
     async fn run(mut self, mut rx: broadcast::Receiver<Arc<Metric>>) {
         tracing::info!(uploader = %self.name, "uploader started");
-        let mut batch = Vec::with_capacity(MAX_BATCH);
+        let mut queue = VecDeque::new();
+        let mut sending: Option<Sending> = None;
+        let mut closed = false;
         loop {
-            let closed = match rx.recv().await {
-                Ok(metric) => {
-                    self.keep(&mut batch, metric);
-                    self.fill(&mut rx, &mut batch)
-                }
-                Err(broadcast::error::RecvError::Lagged(n)) => {
-                    self.lagged(n);
-                    false
-                }
-                Err(broadcast::error::RecvError::Closed) => true,
-            };
-            if !batch.is_empty() {
-                self.send(batch.drain(..).collect()).await;
+            if sending.is_none() && !queue.is_empty() {
+                let batch: Batch = queue.drain(..queue.len().min(MAX_BATCH)).collect();
+                self.overflowing = false;
+                sending = Some(self.start(batch).await);
             }
-            if closed {
+            if closed && sending.is_none() {
                 tracing::info!(uploader = %self.name, "uploader stopped");
                 return;
+            }
+            tokio::select! {
+                received = rx.recv(), if !closed => match received {
+                    Ok(metric) => {
+                        self.enqueue(&mut queue, metric);
+                        closed = self.fill(&mut rx, &mut queue);
+                    }
+                    Err(broadcast::error::RecvError::Lagged(n)) => self.lagged(n),
+                    Err(broadcast::error::RecvError::Closed) => closed = true,
+                },
+                result = async { sending.as_mut().expect("guarded").1.as_mut().await },
+                    if sending.is_some() =>
+                {
+                    let (len, _) = sending.take().expect("guarded");
+                    self.finish(len, result);
+                }
             }
         }
     }
 
-    async fn send(&mut self, batch: Batch) {
+    /// Start sending `batch`.
+    async fn start(&mut self, batch: Batch) -> Sending {
         let len = batch.len();
-        let result = match self.service.ready().await {
-            Ok(service) => service.call(batch).await,
-            Err(err) => Err(err),
+        let future = match self.service.ready().await {
+            Ok(service) => service.call(batch),
+            Err(err) => Box::pin(std::future::ready(Err(err))),
         };
+        (len, future)
+    }
+
+    fn finish(&self, len: usize, result: Result<(), BoxError>) {
         match result {
             Ok(()) => self.sent.add(len as u64),
             Err(err) => {
@@ -225,28 +262,41 @@ impl Uploader {
         }
     }
 
-    /// Take queued metrics until the batch is full or the queue is empty.
+    /// Take metrics already in the channel, without waiting.
     /// Returns whether the channel has closed.
     fn fill(
-        &self,
+        &mut self,
         rx: &mut broadcast::Receiver<Arc<Metric>>,
-        batch: &mut Vec<Arc<Metric>>,
+        queue: &mut VecDeque<Arc<Metric>>,
     ) -> bool {
-        while batch.len() < MAX_BATCH {
+        loop {
             match rx.try_recv() {
-                Ok(metric) => self.keep(batch, metric),
+                Ok(metric) => self.enqueue(queue, metric),
                 Err(TryRecvError::Lagged(n)) => self.lagged(n),
                 Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Closed) => return true,
             }
         }
-        false
     }
 
-    fn keep(&self, batch: &mut Vec<Arc<Metric>>, metric: Arc<Metric>) {
-        if self.filter.is_match(&metric.path) {
-            batch.push(metric);
+    /// Queue `metric` if it matches the pattern. A full queue drops its oldest.
+    fn enqueue(&mut self, queue: &mut VecDeque<Arc<Metric>>, metric: Arc<Metric>) {
+        if !self.filter.is_match(&metric.path) {
+            return;
         }
+        if queue.len() == self.buffer {
+            queue.pop_front();
+            self.dropped.inc();
+            if !self.overflowing {
+                self.overflowing = true;
+                tracing::warn!(
+                    uploader = %self.name,
+                    buffer = self.buffer,
+                    "buffer full, dropping the oldest metrics"
+                );
+            }
+        }
+        queue.push_back(metric);
     }
 
     /// This uploader fell behind and the channel overwrote `n` metrics.
@@ -345,7 +395,10 @@ pub(crate) async fn build(
             &cfg.pattern,
         )?);
     }
-    Ok(built)
+    Ok(built
+        .into_iter()
+        .map(|u| u.with_buffer(config.buffer))
+        .collect())
 }
 
 /// The uploader for the internal metrics endpoint: `tcp://host:port` or
@@ -430,6 +483,74 @@ mod tests {
         let (result, calls, _) = send(u32::MAX, false).await;
         assert_eq!(result.unwrap_err().to_string(), "down");
         assert_eq!(calls, RETRIES + 1);
+    }
+
+    /// Records every batch it gets. Each send waits until `open` is set.
+    struct Gate {
+        open: Arc<tokio::sync::Notify>,
+        got: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    }
+
+    impl Sink for Gate {
+        async fn send(&mut self, batch: &[Arc<Metric>]) -> io::Result<()> {
+            self.open.notified().await;
+            self.open.notify_one();
+            self.got
+                .lock()
+                .expect("test lock")
+                .push(batch.iter().map(|m| m.path.clone()).collect());
+            Ok(())
+        }
+    }
+
+    /// Send `count` metrics through an uploader whose first send stalls until
+    /// all are sent, over a channel of only 8. Returns the batches the sink got
+    /// and the dropped count.
+    async fn stalled(count: usize, buffer: usize) -> (Vec<Vec<String>>, u64) {
+        let stats = Stats::default();
+        let open = Arc::new(tokio::sync::Notify::new());
+        let got = Arc::default();
+        let sink = Gate {
+            open: Arc::clone(&open),
+            got: Arc::clone(&got),
+        };
+        let uploader = Uploader::new(&stats, "test".into(), sink, ".*")
+            .expect("valid pattern")
+            .with_buffer(NonZeroUsize::new(buffer).expect("not zero"));
+        let (sender, _) = broadcast::channel(8);
+        let mut tasks = JoinSet::new();
+        uploader.spawn(&sender, &mut tasks);
+        for i in 0..count {
+            let _ = sender.send(Arc::new(Metric {
+                path: format!("m{i}"),
+                tags: BTreeMap::new(),
+                value: 1.0,
+                timestamp: 1,
+            }));
+            tokio::task::yield_now().await;
+        }
+        open.notify_one();
+        drop(sender);
+        tasks.join_all().await;
+        let got = std::mem::take(&mut *got.lock().expect("test lock"));
+        (got, stats.counter("uploader.test.dropped").take())
+    }
+
+    #[tokio::test]
+    async fn keeps_reading_while_a_send_is_stuck() {
+        let (got, dropped) = stalled(100, 1000).await;
+        assert_eq!(dropped, 0);
+        assert_eq!(got.concat().len(), 100);
+        assert_eq!(got[0], ["m0"]);
+        assert_eq!(got.len(), 2, "the rest go out together: {got:?}");
+    }
+
+    #[tokio::test]
+    async fn full_buffer_drops_the_oldest() {
+        let (got, dropped) = stalled(100, 10).await;
+        assert_eq!(dropped, 89);
+        let expected: Vec<String> = (90..100).map(|i| format!("m{i}")).collect();
+        assert_eq!(got, [vec!["m0".to_owned()], expected]);
     }
 
     #[tokio::test(start_paused = true)]

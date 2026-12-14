@@ -62,6 +62,11 @@ path    = "metrics.txt"
 # Uploaders. Each protocol can be listed any number of times. pattern is a regex
 # matched against the metric path (https://docs.rs/regex); only matches are sent.
 
+[uploader]
+# Metrics each uploader holds while its destination is slow or down, retrying.
+# When full, the oldest are dropped and counted.
+buffer = 100000
+
 [[uploader.file]]
 enabled = true
 path    = "metrics_received.txt"

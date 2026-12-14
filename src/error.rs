@@ -40,6 +40,14 @@ pub enum Error {
         /// Why it's invalid.
         source: tonic::transport::Error,
     },
+    /// A StatsD uploader's address can't be used.
+    #[error("invalid statsd address {address}: {source}")]
+    StatsdAddress {
+        /// `host:port` from the config.
+        address: String,
+        /// Why it can't be used.
+        source: io::Error,
+    },
     /// A receiver failed: usually it couldn't bind its address.
     #[error("{receiver} receiver on {address}: {source}")]
     Receiver {

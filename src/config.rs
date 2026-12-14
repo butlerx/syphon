@@ -22,6 +22,12 @@ pub struct Config {
     pub tcp: TcpReceiver,
     /// Prometheus remote write over HTTP.
     pub prometheus: PrometheusReceiver,
+    /// OpenTelemetry metrics over OTLP gRPC and HTTP.
+    pub otlp: OtlpReceiver,
+    /// OpenMetrics or Prometheus text pushed over HTTP.
+    pub openmetrics: OpenMetricsReceiver,
+    /// StatsD (and DogStatsD) over UDP, aggregated per interval.
+    pub statsd: StatsdReceiver,
     /// Where metrics are sent.
     pub uploader: Uploaders,
 }
@@ -159,6 +165,73 @@ impl Default for PrometheusReceiver {
     }
 }
 
+/// OpenTelemetry metrics over OTLP.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OtlpReceiver {
+    /// Off unless set.
+    pub enabled: bool,
+    /// `host:port` for OTLP/gRPC. Empty turns it off.
+    pub grpc_listen: String,
+    /// `host:port` for OTLP/HTTP (protobuf, `POST /v1/metrics`). Empty turns it off.
+    pub http_listen: String,
+}
+
+impl Default for OtlpReceiver {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            grpc_listen: "127.0.0.1:4317".into(),
+            http_listen: "127.0.0.1:4318".into(),
+        }
+    }
+}
+
+/// OpenMetrics or Prometheus text pushed over HTTP.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OpenMetricsReceiver {
+    /// Off unless set.
+    pub enabled: bool,
+    /// `host:port` to listen on. Clients can POST or PUT to any path.
+    pub listen: String,
+}
+
+impl Default for OpenMetricsReceiver {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: "127.0.0.1:2007".into(),
+        }
+    }
+}
+
+/// StatsD over UDP.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatsdReceiver {
+    /// Off unless set.
+    pub enabled: bool,
+    /// `host:port` to listen on.
+    pub listen: String,
+    /// How often aggregates are flushed, e.g. `10s`.
+    #[serde(with = "duration")]
+    pub interval: Duration,
+    /// Percentiles reported for timers, histograms and distributions.
+    pub percentiles: Vec<f64>,
+}
+
+impl Default for StatsdReceiver {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen: "127.0.0.1:8125".into(),
+            interval: Duration::from_secs(10),
+            percentiles: vec![90.0, 95.0, 99.0],
+        }
+    }
+}
+
 /// Every uploader, by protocol. Each protocol can have any number.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -171,6 +244,14 @@ pub struct Uploaders {
     pub tcp: Vec<NetUploader>,
     /// Graphite plaintext over UDP.
     pub udp: Vec<NetUploader>,
+    /// OpenTelemetry metrics over OTLP/gRPC.
+    pub otlp: Vec<OtlpUploader>,
+    /// OpenMetrics text pushed over HTTP, e.g. to a Pushgateway.
+    pub openmetrics: Vec<OpenMetricsUploader>,
+    /// Serve the latest value of each series on `/metrics` for Prometheus to scrape.
+    pub exporter: Vec<ExporterUploader>,
+    /// StatsD gauges over UDP, with DogStatsD tags.
+    pub statsd: Vec<NetUploader>,
 }
 
 fn enabled() -> bool {
@@ -207,6 +288,72 @@ pub struct FileUploader {
     /// File to append to. It's created if missing.
     pub path: String,
     /// Only metrics whose path matches this regex are written.
+    #[serde(default = "match_all")]
+    pub pattern: String,
+}
+
+/// An uploader that sends OTLP to a collector.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OtlpUploader {
+    /// On unless set to false.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    /// The collector's OTLP/gRPC URL, e.g. `http://collector:4317`.
+    pub endpoint: String,
+    /// Only metrics whose path matches this regex are sent.
+    #[serde(default = "match_all")]
+    pub pattern: String,
+}
+
+/// The text format an OpenMetrics push uploader sends.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TextFormat {
+    /// OpenMetrics 1.0: timestamps in seconds, ends with `# EOF`.
+    #[default]
+    OpenMetrics,
+    /// Prometheus text 0.0.4: timestamps in milliseconds.
+    Prometheus,
+}
+
+/// An uploader that POSTs OpenMetrics text to a URL.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenMetricsUploader {
+    /// On unless set to false.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    /// Where to POST, e.g. `http://pushgateway:9091/metrics/job/syphon`.
+    pub url: String,
+    /// `openmetrics` or `prometheus` (text 0.0.4).
+    #[serde(default)]
+    pub format: TextFormat,
+    /// Send sample timestamps. Off by default: the Pushgateway rejects them.
+    #[serde(default)]
+    pub timestamps: bool,
+    /// Only metrics whose path matches this regex are sent.
+    #[serde(default = "match_all")]
+    pub pattern: String,
+}
+
+fn five_minutes() -> Duration {
+    Duration::from_secs(300)
+}
+
+/// An uploader that serves `/metrics` for Prometheus to scrape.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExporterUploader {
+    /// On unless set to false.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+    /// `host:port` to serve on.
+    pub listen: String,
+    /// Series not updated for this long are dropped from the page.
+    #[serde(default = "five_minutes", with = "duration")]
+    pub expire: Duration,
+    /// Only metrics whose path matches this regex are served.
     #[serde(default = "match_all")]
     pub pattern: String,
 }

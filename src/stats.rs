@@ -8,6 +8,8 @@ use std::{
     },
 };
 
+use num_traits::ToPrimitive;
+
 use crate::metric::Metric;
 
 /// A counter that a receiver or uploader bumps on its hot path.
@@ -55,8 +57,7 @@ impl Stats {
             .map(|(name, counter)| Metric {
                 path: format!("{prefix}.{name}"),
                 tags: BTreeMap::new(),
-                // f64 is exact for u32; four billion per interval is plenty.
-                value: f64::from(u32::try_from(counter.take()).unwrap_or(u32::MAX)),
+                value: counter.take().to_f64().unwrap_or(f64::MAX),
                 timestamp,
             })
             .collect()

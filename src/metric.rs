@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    fmt,
+    fmt::{self, Write},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -87,6 +87,20 @@ fn parse_series(series: &str) -> Option<(&str, BTreeMap<String, String>)> {
     Some((path, tags))
 }
 
+/// Percent-encode everything outside RFC 3986's unreserved set, as the Go version
+/// did, so a tag from another format can't break graphite's `;` and `=` syntax.
+pub(crate) fn escape(text: &str) -> String {
+    text.bytes()
+        .fold(String::with_capacity(text.len()), |mut out, byte| {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+                out.push(char::from(byte));
+            } else {
+                write!(out, "%{byte:02X}").expect("writing to a String never fails");
+            }
+            out
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +165,11 @@ mod tests {
     fn whole_numbers_print_without_decimals() {
         let [m] = parse("a 10.0 1").try_into().expect("one metric");
         assert_eq!(m.to_string(), "a 10 1\n");
+    }
+
+    #[test]
+    fn escape_keeps_unreserved() {
+        assert_eq!(escape("a-b_c.d~E9"), "a-b_c.d~E9");
+        assert_eq!(escape("a;b=c"), "a%3Bb%3Dc");
     }
 }

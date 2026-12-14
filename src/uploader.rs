@@ -1,8 +1,12 @@
 //! Uploaders subscribe to the receivers' broadcast, filter by pattern and send
 //! batches on to their destination.
 
+mod exporter;
 mod file;
 mod grpc;
+mod otlp;
+mod push;
+mod statsd;
 mod tcp;
 mod udp;
 
@@ -13,6 +17,7 @@ use tokio::{
     sync::broadcast::{self, error::TryRecvError},
     task::JoinSet,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     Error,
@@ -134,6 +139,10 @@ pub(crate) enum Built {
     Udp(Uploader<udp::Udp>),
     Grpc(Uploader<grpc::Grpc>),
     File(Uploader<file::File>),
+    Otlp(Uploader<otlp::Otlp>),
+    Push(Uploader<push::Push>),
+    Exporter(Uploader<exporter::Exporter>),
+    Statsd(Uploader<statsd::Statsd>),
 }
 
 impl Built {
@@ -145,12 +154,21 @@ impl Built {
             Self::Udp(u) => tasks.spawn(u.run(rx)),
             Self::Grpc(u) => tasks.spawn(u.run(rx)),
             Self::File(u) => tasks.spawn(u.run(rx)),
+            Self::Otlp(u) => tasks.spawn(u.run(rx)),
+            Self::Push(u) => tasks.spawn(u.run(rx)),
+            Self::Exporter(u) => tasks.spawn(u.run(rx)),
+            Self::Statsd(u) => tasks.spawn(u.run(rx)),
         };
     }
 }
 
-/// Build every enabled uploader. Fails on the first invalid pattern or address.
-pub(crate) fn build(config: &Uploaders, stats: &Stats) -> Result<Vec<Built>, Error> {
+/// Build every enabled uploader. Fails on the first invalid pattern or address,
+/// or an exporter that can't bind its port.
+pub(crate) async fn build(
+    config: &Uploaders,
+    stats: &Stats,
+    shutdown: &CancellationToken,
+) -> Result<Vec<Built>, Error> {
     let enabled = |list: &'static str, cfgs: &[NetUploader]| {
         cfgs.iter()
             .enumerate()
@@ -195,7 +213,55 @@ pub(crate) fn build(config: &Uploaders, stats: &Stats) -> Result<Vec<Built>, Err
             )
             .map(Built::File)
         });
-    tcp.chain(udp).chain(grpc).chain(file).collect()
+    let otlp = config
+        .otlp
+        .iter()
+        .enumerate()
+        .filter(|(_, cfg)| cfg.enabled)
+        .map(|(i, cfg)| {
+            otlp::Otlp::new(&cfg.endpoint)
+                .and_then(|sink| Uploader::new(stats, format!("otlp.{i}"), sink, &cfg.pattern))
+                .map(Built::Otlp)
+        });
+    let push = config
+        .openmetrics
+        .iter()
+        .enumerate()
+        .filter(|(_, cfg)| cfg.enabled)
+        .map(|(i, cfg)| {
+            let sink = push::Push::new(cfg.url.clone(), cfg.format, cfg.timestamps);
+            Uploader::new(stats, format!("openmetrics.{i}"), sink, &cfg.pattern).map(Built::Push)
+        });
+    let statsd = enabled("statsd", &config.statsd)
+        .into_iter()
+        .map(|(name, addr, pattern)| {
+            statsd::Statsd::new(&addr)
+                .and_then(|sink| Uploader::new(stats, name, sink, &pattern))
+                .map(Built::Statsd)
+        });
+    let mut built: Vec<Built> = tcp
+        .chain(udp)
+        .chain(grpc)
+        .chain(file)
+        .chain(otlp)
+        .chain(push)
+        .chain(statsd)
+        .collect::<Result<_, _>>()?;
+    for (i, cfg) in config
+        .exporter
+        .iter()
+        .enumerate()
+        .filter(|(_, cfg)| cfg.enabled)
+    {
+        let sink = exporter::Exporter::bind(&cfg.listen, cfg.expire, shutdown.clone()).await?;
+        built.push(Built::Exporter(Uploader::new(
+            stats,
+            format!("exporter.{i}"),
+            sink,
+            &cfg.pattern,
+        )?));
+    }
+    Ok(built)
 }
 
 /// The uploader for the internal metrics endpoint: `tcp://host:port` or

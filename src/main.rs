@@ -5,9 +5,10 @@ use tokio_util::sync::CancellationToken;
 
 /// Versatile metrics processor, proxy and forwarder.
 ///
-/// syphon accepts graphite plaintext over TCP and UDP (or snooped from live UDP
-/// traffic), prometheus remote write, and files, and forwards it over TCP, UDP,
-/// carbon-clickhouse gRPC or to files.
+/// syphon accepts graphite (TCP, UDP or snooped from live UDP traffic), Prometheus
+/// remote write, OTLP, OpenMetrics, StatsD and files, and forwards metrics as
+/// graphite, carbon-clickhouse gRPC, OTLP, OpenMetrics, StatsD, a scrape endpoint
+/// or files.
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {

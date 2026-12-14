@@ -1,9 +1,12 @@
 //! Receivers turn incoming traffic into metrics and broadcast them to every uploader.
 
 mod file;
+mod openmetrics;
+mod otlp;
 mod prometheus;
 #[cfg(target_os = "linux")]
 mod raw;
+mod statsd;
 mod tcp;
 mod udp;
 
@@ -85,6 +88,40 @@ pub(crate) fn spawn(
         let publisher = Publisher::new(sender, stats, "prometheus");
         tasks.spawn(prometheus::serve(
             config.prometheus.listen.clone(),
+            publisher,
+            shutdown.clone(),
+        ));
+    }
+    if config.otlp.enabled {
+        if !config.otlp.grpc_listen.is_empty() {
+            let publisher = Publisher::new(sender, stats, "otlp_grpc");
+            tasks.spawn(otlp::serve_grpc(
+                config.otlp.grpc_listen.clone(),
+                publisher,
+                shutdown.clone(),
+            ));
+        }
+        if !config.otlp.http_listen.is_empty() {
+            let publisher = Publisher::new(sender, stats, "otlp_http");
+            tasks.spawn(otlp::serve_http(
+                config.otlp.http_listen.clone(),
+                publisher,
+                shutdown.clone(),
+            ));
+        }
+    }
+    if config.openmetrics.enabled {
+        let publisher = Publisher::new(sender, stats, "openmetrics");
+        tasks.spawn(openmetrics::serve(
+            config.openmetrics.listen.clone(),
+            publisher,
+            shutdown.clone(),
+        ));
+    }
+    if config.statsd.enabled {
+        let publisher = Publisher::new(sender, stats, "statsd");
+        tasks.spawn(statsd::serve(
+            config.statsd.clone(),
             publisher,
             shutdown.clone(),
         ));

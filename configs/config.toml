@@ -29,6 +29,27 @@ listen  = "127.0.0.1:2003"
 enabled = false
 listen  = "127.0.0.1:2006"
 
+[otlp]
+# OpenTelemetry metrics. Gauges and sums keep their name; histograms and
+# summaries use Prometheus suffixes (_bucket, _sum, _count). An empty listen
+# address turns that transport off.
+enabled     = false
+grpc_listen = "127.0.0.1:4317"
+http_listen = "127.0.0.1:4318"
+
+[openmetrics]
+# OpenMetrics or Prometheus text POSTed or PUT to any path. The Content-Type
+# picks the format: application/openmetrics-text, else Prometheus text.
+enabled = false
+listen  = "127.0.0.1:2007"
+
+[statsd]
+# StatsD and DogStatsD over UDP, aggregated and flushed every interval.
+enabled     = false
+listen      = "127.0.0.1:8125"
+interval    = "10s"
+percentiles = [90.0, 95.0, 99.0]
+
 [file]
 # Read graphite lines from this file once at start-up.
 enabled = false
@@ -58,3 +79,30 @@ port    = 2004
 enabled = false
 host    = "127.0.0.1"
 port    = 2005
+
+# OpenTelemetry metrics to a collector over OTLP/gRPC, sent as gauges.
+[[uploader.otlp]]
+enabled  = false
+endpoint = "http://127.0.0.1:4317"
+
+# OpenMetrics text POSTed to a URL, such as a Pushgateway group. format is
+# "openmetrics" or "prometheus"; timestamps are off because the Pushgateway
+# rejects them.
+[[uploader.openmetrics]]
+enabled    = false
+url        = "http://127.0.0.1:9091/metrics/job/syphon"
+format     = "openmetrics"
+timestamps = false
+
+# Serve the latest value of each series on http://<listen>/metrics for Prometheus
+# to scrape. Series not updated within expire are dropped.
+[[uploader.exporter]]
+enabled = false
+listen  = "127.0.0.1:9464"
+expire  = "5m"
+
+# StatsD gauges over UDP, with tags as DogStatsD tags.
+[[uploader.statsd]]
+enabled = false
+host    = "127.0.0.1"
+port    = 8125

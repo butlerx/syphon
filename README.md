@@ -6,17 +6,20 @@
 
 > Versatile metrics processor, proxy and forwarder
 
-syphon accepts graphite and prometheus metrics traffic and routes it on. Every
+syphon accepts graphite, Prometheus, OpenTelemetry, OpenMetrics and StatsD
+metrics traffic and routes it on, translating between them. Every
 uploader sees every metric and sends on the ones whose path matches its pattern,
 so one stream can fan out to several backends.
 
 | Receivers | Uploaders |
 |---|---|
-| Graphite plaintext over TCP | Graphite plaintext over TCP |
-| Graphite plaintext over UDP | Graphite plaintext over UDP |
+| Graphite plaintext over TCP and UDP | Graphite plaintext over TCP and UDP |
 | Promiscuous UDP: copy traffic sent to a port another process owns (Linux) | [carbon-clickhouse](https://github.com/go-graphite/carbon-clickhouse) gRPC |
-| Prometheus remote write | Append to a file |
-| A file, read once at start-up | |
+| OpenTelemetry OTLP over gRPC and HTTP | OpenTelemetry OTLP over gRPC |
+| OpenMetrics or Prometheus text, pushed over HTTP | OpenMetrics or Prometheus text, pushed over HTTP (e.g. a Pushgateway) |
+| Prometheus remote write | A `/metrics` endpoint for Prometheus to scrape |
+| StatsD and DogStatsD over UDP, aggregated per interval | StatsD over UDP, with DogStatsD tags |
+| A file, read once at start-up | Append to a file |
 
 It also reports its own counters (metrics received, sent, dropped and failed, per
 receiver and uploader) as graphite metrics.
@@ -101,6 +104,30 @@ break graphite syntax:
 remote_write:
   - url: http://syphon:2006/write
 ```
+
+### Naming across formats
+
+Graphite paths and tags are the common form. Histograms and summaries from
+OTLP, OpenMetrics and Prometheus use Prometheus suffixes (`_bucket` with an `le`
+tag, `_sum`, `_count`, a `quantile` tag), so a series looks the same whichever
+way it arrived. Tag values are percent-encoded where they'd break graphite's
+`;` and `=` syntax. Going out to OpenMetrics, characters a metric name can't
+hold become `_`: `app.requests` is served as `app_requests`.
+
+### OpenTelemetry
+
+Point an SDK or collector's OTLP exporter at the receiver
+(`grpc://syphon:4317` or `http://syphon:4318`). Resource and data point
+attributes become tags. The OTLP uploader sends every metric as a gauge from a
+`service.name=syphon` resource.
+
+### StatsD
+
+Each interval, counters report their sum (scaled by the sample rate), gauges
+their last value (and keep it), sets their distinct count, and timers,
+histograms and distributions `.count`, `.sum`, `.mean`, `.lower`, `.upper`,
+`.median` and `.p<N>` for each configured percentile. DogStatsD `#tags`
+become tags.
 
 ### Promiscuous UDP
 

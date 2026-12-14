@@ -1,12 +1,14 @@
-//! syphon accepts graphite and prometheus metrics traffic and routes it on.
+//! syphon accepts graphite, Prometheus, OpenTelemetry, OpenMetrics and StatsD
+//! metrics traffic and routes it on.
 //!
-//! Receivers (TCP, UDP, promiscuous UDP, prometheus remote write, file) parse
-//! traffic into metrics and broadcast them. Every uploader (TCP, UDP, carbon gRPC,
-//! file) gets every metric, keeps those matching its pattern and sends them on.
+//! Receivers parse traffic into metrics and broadcast them. Every uploader gets
+//! every metric, keeps those matching its pattern and sends them on.
 
 mod config;
 mod error;
 mod metric;
+mod openmetrics;
+mod otlp;
 mod proto;
 mod receiver;
 mod stats;
@@ -31,7 +33,7 @@ const CHANNEL_CAPACITY: usize = 64 * 1024;
 /// address is already in use.
 pub async fn run(config: Config, shutdown: CancellationToken) -> Result<(), Error> {
     let stats = Arc::new(stats::Stats::default());
-    let uploaders = uploader::build(&config.uploader, &stats)?;
+    let uploaders = uploader::build(&config.uploader, &stats, &shutdown).await?;
     let metric_endpoint = uploader::endpoint(&config.metric.endpoint, &stats)?;
     if uploaders.is_empty() {
         log::warn!("no uploaders enabled: received metrics go nowhere");

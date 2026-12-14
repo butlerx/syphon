@@ -1,6 +1,6 @@
 //! Prometheus remote write 1.0: snappy-compressed protobuf `WriteRequest`s over HTTP.
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::collections::BTreeMap;
 
 use axum::{
     Router,
@@ -14,7 +14,11 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::{Publisher, receiver_error};
-use crate::{Error, metric::Metric, proto::prometheus::WriteRequest};
+use crate::{
+    Error,
+    metric::{Metric, escape},
+    proto::prometheus::WriteRequest,
+};
 
 const INFO: &str = "syphon: Prometheus remote write receiver. POST snappy-compressed WriteRequests to any path.\n\
 see https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write\n";
@@ -87,19 +91,6 @@ fn metrics(request: WriteRequest) -> impl Iterator<Item = Metric> {
     })
 }
 
-/// Percent-encode everything outside RFC 3986's unreserved set, as the Go version did.
-fn escape(text: &str) -> String {
-    text.bytes()
-        .fold(String::with_capacity(text.len()), |mut out, byte| {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                out.push(char::from(byte));
-            } else {
-                write!(out, "%{byte:02X}").expect("writing to a String never fails");
-            }
-            out
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,11 +154,5 @@ mod tests {
             request().encode_to_vec()
         );
         assert!(decode(b"not snappy").is_err());
-    }
-
-    #[test]
-    fn escape_keeps_unreserved() {
-        assert_eq!(escape("a-b_c.d~E9"), "a-b_c.d~E9");
-        assert_eq!(escape("a;b=c"), "a%3Bb%3Dc");
     }
 }

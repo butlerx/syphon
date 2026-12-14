@@ -38,7 +38,7 @@ impl Udp {
         };
         let socket = UdpSocket::bind(local).await?;
         socket.connect(remote).await?;
-        log::info!("sending udp to {}", self.address);
+        tracing::info!(address = %self.address, "udp uploader sending");
         Ok(socket)
     }
 }

@@ -17,7 +17,7 @@ pub(super) async fn serve(
     let socket = UdpSocket::bind(&listen)
         .await
         .map_err(receiver_error("udp", &listen))?;
-    log::info!("udp receiver listening on {listen}");
+    tracing::info!(receiver = "udp", %listen, "receiver listening");
     let mut buf = vec![0; MAX_DATAGRAM];
     loop {
         let received = tokio::select! {
@@ -27,7 +27,7 @@ pub(super) async fn serve(
         match received {
             Ok((len, _)) => publisher.publish_graphite(&String::from_utf8_lossy(&buf[..len])),
             // Errors such as ICMP port unreachable belong to one packet, not the socket.
-            Err(err) => log::warn!("udp receiver on {listen}: {err}"),
+            Err(err) => tracing::warn!(receiver = "udp", %listen, error = %err, "receive failed"),
         }
     }
 }

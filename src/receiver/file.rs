@@ -8,6 +8,6 @@ pub(super) async fn read(path: String, publisher: Publisher) -> Result<(), Error
         .await
         .map_err(receiver_error("file", &path))?;
     publisher.publish_graphite(&String::from_utf8_lossy(&text));
-    log::info!("file receiver read {path}");
+    tracing::info!(receiver = "file", %path, "file read");
     Ok(())
 }

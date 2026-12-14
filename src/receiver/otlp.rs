@@ -5,8 +5,8 @@ use axum::{
     Router,
     body::Bytes,
     extract::State,
-    http::{HeaderMap, StatusCode, header},
-    response::IntoResponse,
+    http::{HeaderMap, header},
+    response::{IntoResponse, Response},
     routing::post,
 };
 use opentelemetry_proto::tonic::collector::metrics::v1::{
@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tonic::{codec::CompressionEncoding, transport::Server};
 
-use super::{Publisher, receiver_error};
+use super::{Publisher, receiver_error, rejection::Rejection};
 use crate::{Error, metric, otlp};
 
 const PROTOBUF: &str = "application/x-protobuf";
@@ -31,7 +31,7 @@ pub(super) async fn serve_grpc(
     let listener = TcpListener::bind(&listen)
         .await
         .map_err(receiver_error("otlp grpc", &listen))?;
-    log::info!("otlp grpc receiver listening on {listen}");
+    tracing::info!(receiver = "otlp grpc", %listen, "receiver listening");
     let service =
         MetricsServiceServer::new(Grpc(publisher)).accept_compressed(CompressionEncoding::Gzip);
     Server::builder()
@@ -66,7 +66,7 @@ pub(super) async fn serve_http(
     let listener = TcpListener::bind(&listen)
         .await
         .map_err(receiver_error("otlp http", &listen))?;
-    log::info!("otlp http receiver listening on {listen}");
+    tracing::info!(receiver = "otlp http", %listen, "receiver listening");
     let app = Router::new()
         .route("/v1/metrics", post(export))
         .with_state(publisher);
@@ -79,39 +79,20 @@ async fn export(
     State(publisher): State<Publisher>,
     headers: HeaderMap,
     body: Bytes,
-) -> impl IntoResponse {
-    let header = |name| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-    };
-    if !header(header::CONTENT_TYPE).starts_with(PROTOBUF) {
-        return (
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            [(header::CONTENT_TYPE, "text/plain")],
-            b"syphon accepts OTLP/HTTP as application/x-protobuf\n".to_vec(),
-        );
+) -> Result<Response, Rejection> {
+    let protobuf = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with(PROTOBUF));
+    if !protobuf {
+        return Err(Rejection::UnsupportedMediaType);
     }
     // RequestDecompressionLayer has already decoded gzip and deflate bodies.
-    let decoded =
-        ExportMetricsServiceRequest::decode(body).map_err(|err| format!("protobuf: {err}"));
-    match decoded {
-        Ok(request) => {
-            publisher.publish(otlp::from_request(request, metric::now()));
-            (
-                StatusCode::OK,
-                [(header::CONTENT_TYPE, PROTOBUF)],
-                ExportMetricsServiceResponse::default().encode_to_vec(),
-            )
-        }
-        Err(err) => {
-            log::debug!("otlp http receiver: bad request: {err}");
-            (
-                StatusCode::BAD_REQUEST,
-                [(header::CONTENT_TYPE, "text/plain")],
-                err.into_bytes(),
-            )
-        }
-    }
+    let request = ExportMetricsServiceRequest::decode(body)?;
+    publisher.publish(otlp::from_request(request, metric::now()));
+    Ok((
+        [(header::CONTENT_TYPE, PROTOBUF)],
+        ExportMetricsServiceResponse::default().encode_to_vec(),
+    )
+        .into_response())
 }

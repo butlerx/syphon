@@ -21,10 +21,11 @@ use openmetrics_parser::{
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use super::{Publisher, receiver_error};
+use super::{Publisher, receiver_error, rejection::Rejection};
 use crate::{
     Error,
     metric::{self, Metric, escape},
+    openmetrics::Format,
 };
 
 pub(super) async fn serve(
@@ -35,7 +36,7 @@ pub(super) async fn serve(
     let listener = TcpListener::bind(&listen)
         .await
         .map_err(receiver_error("openmetrics", &listen))?;
-    log::info!("openmetrics receiver listening on {listen}");
+    tracing::info!(receiver = "openmetrics", %listen, "receiver listening");
     let app = Router::new().fallback(any(push)).with_state(publisher);
     crate::http::serve(listener, app, shutdown)
         .await
@@ -46,34 +47,37 @@ async fn push(
     State(publisher): State<Publisher>,
     headers: HeaderMap,
     body: String,
-) -> (StatusCode, String) {
-    let openmetrics = headers
+) -> Result<StatusCode, Rejection> {
+    let format = if headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("application/openmetrics-text"));
-    match parse(&body, openmetrics, metric::now()) {
-        Ok(metrics) => {
-            publisher.publish(metrics);
-            (StatusCode::NO_CONTENT, String::new())
-        }
-        Err(err) => {
-            log::debug!("openmetrics receiver: bad request: {err}");
-            (StatusCode::BAD_REQUEST, err)
-        }
-    }
+        .is_some_and(|v| v.starts_with("application/openmetrics-text"))
+    {
+        Format::OpenMetrics
+    } else {
+        Format::Prometheus
+    };
+    publisher.publish(parse(&body, format, metric::now())?);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Parse a whole exposition. If the parser panics on malformed input, the
 /// server's `CatchPanicLayer` answers 500 and the connection survives.
-fn parse(text: &str, openmetrics: bool, now: u64) -> Result<Vec<Metric>, String> {
-    if openmetrics {
-        openmetrics_parser::openmetrics::parse_openmetrics(text)
-            .map(|e| flatten(e, 1.0, now, openmetrics_value))
-    } else {
-        openmetrics_parser::prometheus::parse_prometheus(text)
-            .map(|e| flatten(e, 0.001, now, prometheus_value))
-    }
-    .map_err(|err| err.to_string())
+fn parse(text: &str, format: Format, now: u64) -> Result<Vec<Metric>, Rejection> {
+    Ok(match format {
+        Format::OpenMetrics => flatten(
+            openmetrics_parser::openmetrics::parse_openmetrics(text)?,
+            1.0,
+            now,
+            openmetrics_value,
+        ),
+        Format::Prometheus => flatten(
+            openmetrics_parser::prometheus::parse_prometheus(text)?,
+            0.001,
+            now,
+            prometheus_value,
+        ),
+    })
 }
 
 /// One sample value as `(suffix, extra tag, value)` triples.
@@ -192,8 +196,8 @@ mod tests {
 
     const NOW: u64 = 1_700_000_000;
 
-    fn lines(text: &str, openmetrics: bool) -> Vec<String> {
-        let mut lines: Vec<_> = parse(text, openmetrics, NOW)
+    fn lines(text: &str, format: Format) -> Vec<String> {
+        let mut lines: Vec<_> = parse(text, format, NOW)
             .expect("parses")
             .iter()
             .map(ToString::to_string)
@@ -210,7 +214,7 @@ mod tests {
                     temp 21.5\n\
                     # EOF\n";
         assert_eq!(
-            lines(text, true),
+            lines(text, Format::OpenMetrics),
             [
                 "http_requests_total;code=200;path=%2Fa 10 1600000000\n".to_owned(),
                 format!("temp 21.5 {NOW}\n"),
@@ -226,7 +230,7 @@ mod tests {
                     rpc_sum 2.5 1600000000000\n\
                     rpc_count 5 1600000000000\n";
         assert_eq!(
-            lines(text, false),
+            lines(text, Format::Prometheus),
             [
                 "rpc_bucket;le=%2BInf 5 1600000000\n",
                 "rpc_bucket;le=0.5 3 1600000000\n",
@@ -238,6 +242,6 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert!(parse("not { metrics", true, NOW).is_err());
+        assert!(parse("not { metrics", Format::OpenMetrics, NOW).is_err());
     }
 }

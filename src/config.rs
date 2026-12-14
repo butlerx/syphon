@@ -9,9 +9,13 @@ use crate::Error;
 pub const DEFAULT_CONFIG: &str = include_str!("../configs/config.toml");
 
 /// The whole configuration file.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Config {
+    /// After a shutdown signal, how long receivers and uploaders get to finish
+    /// before syphon exits anyway. Keep it under the orchestrator's kill deadline.
+    #[serde(with = "duration")]
+    pub shutdown_timeout: Duration,
     /// Syphon's own throughput counters.
     pub metric: Metric,
     /// Read graphite lines from a file once at start-up.
@@ -30,6 +34,23 @@ pub struct Config {
     pub statsd: StatsdReceiver,
     /// Where metrics are sent.
     pub uploader: Uploaders,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            shutdown_timeout: Duration::from_secs(25),
+            metric: Metric::default(),
+            file: FileReceiver::default(),
+            udp: UdpReceiver::default(),
+            tcp: TcpReceiver::default(),
+            prometheus: PrometheusReceiver::default(),
+            otlp: OtlpReceiver::default(),
+            openmetrics: OpenMetricsReceiver::default(),
+            statsd: StatsdReceiver::default(),
+            uploader: Uploaders::default(),
+        }
+    }
 }
 
 impl Config {
@@ -52,7 +73,7 @@ impl Config {
 
 /// Where and how often syphon reports its own counters.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Metric {
     /// `local` (or empty) feeds them through the uploaders like any other metric.
     /// `tcp://host:port` or `udp://host:port` sends them to that carbon endpoint only.
@@ -76,7 +97,7 @@ impl Default for Metric {
 
 /// Graphite lines read from a file once at start-up.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct FileReceiver {
     /// Off unless set.
     pub enabled: bool,
@@ -107,7 +128,7 @@ pub enum UdpMode {
 
 /// Graphite plaintext over UDP.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct UdpReceiver {
     /// On by default.
     pub enabled: bool,
@@ -129,7 +150,7 @@ impl Default for UdpReceiver {
 
 /// Graphite plaintext over TCP.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct TcpReceiver {
     /// On by default.
     pub enabled: bool,
@@ -148,7 +169,7 @@ impl Default for TcpReceiver {
 
 /// Prometheus remote write over HTTP.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct PrometheusReceiver {
     /// Off unless set.
     pub enabled: bool,
@@ -167,7 +188,7 @@ impl Default for PrometheusReceiver {
 
 /// OpenTelemetry metrics over OTLP.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct OtlpReceiver {
     /// Off unless set.
     pub enabled: bool,
@@ -189,7 +210,7 @@ impl Default for OtlpReceiver {
 
 /// OpenMetrics or Prometheus text pushed over HTTP.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct OpenMetricsReceiver {
     /// Off unless set.
     pub enabled: bool,
@@ -208,7 +229,7 @@ impl Default for OpenMetricsReceiver {
 
 /// StatsD over UDP.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct StatsdReceiver {
     /// Off unless set.
     pub enabled: bool,
@@ -234,7 +255,7 @@ impl Default for StatsdReceiver {
 
 /// Every uploader, by protocol. Each protocol can have any number.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Uploaders {
     /// Append graphite lines to a file.
     pub file: Vec<FileUploader>,
@@ -264,7 +285,7 @@ fn match_all() -> String {
 
 /// An uploader that sends to `host:port`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct NetUploader {
     /// On unless set to false.
     #[serde(default = "enabled")]
@@ -280,7 +301,7 @@ pub struct NetUploader {
 
 /// An uploader that appends to a file.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct FileUploader {
     /// On unless set to false.
     #[serde(default = "enabled")]
@@ -294,7 +315,7 @@ pub struct FileUploader {
 
 /// An uploader that sends OTLP to a collector.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct OtlpUploader {
     /// On unless set to false.
     #[serde(default = "enabled")]
@@ -319,7 +340,7 @@ pub enum TextFormat {
 
 /// An uploader that POSTs OpenMetrics text to a URL.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct OpenMetricsUploader {
     /// On unless set to false.
     #[serde(default = "enabled")]
@@ -343,7 +364,7 @@ fn five_minutes() -> Duration {
 
 /// An uploader that serves `/metrics` for Prometheus to scrape.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct ExporterUploader {
     /// On unless set to false.
     #[serde(default = "enabled")]

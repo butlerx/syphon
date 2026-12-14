@@ -7,20 +7,25 @@ use reqwest::header::CONTENT_TYPE;
 use super::Sink;
 use crate::{
     metric::Metric,
-    openmetrics::{Format, exposition},
+    openmetrics::{Format, Timestamps, exposition},
 };
 
 pub(crate) struct Push {
     client: reqwest::Client,
     url: String,
     format: Format,
-    timestamps: bool,
+    timestamps: Timestamps,
 }
 
 impl Push {
-    pub(crate) fn new(url: String, format: Format, timestamps: bool) -> Self {
+    pub(crate) fn new(url: String, format: Format, timestamps: Timestamps) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(super::CONNECT_TIMEOUT)
+            .timeout(super::REQUEST_TIMEOUT)
+            .build()
+            .expect("a client without TLS has nothing to fail on");
         Self {
-            client: reqwest::Client::new(),
+            client,
             url,
             format,
             timestamps,

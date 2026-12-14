@@ -1,36 +1,13 @@
-//! End to end: real sockets in, real sockets and files out.
-
 use std::{net::TcpListener as StdTcpListener, time::Duration};
 
-use syphon::{Config, Error};
+use syphon::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, UdpSocket},
 };
 use tokio_util::sync::CancellationToken;
 
-/// A port that was free a moment ago.
-fn free_port() -> u16 {
-    StdTcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("bind an ephemeral port")
-        .port()
-}
-
-fn config(toml: &str) -> Config {
-    toml::from_str(toml).expect("test config parses")
-}
-
-/// Retry until the receiver is listening.
-async fn connect(port: u16) -> TcpStream {
-    for _ in 0..50 {
-        if let Ok(stream) = TcpStream::connect(("127.0.0.1", port)).await {
-            return stream;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("receiver on {port} never started");
-}
+use super::{config, connect, eventually, free_port, read};
 
 #[tokio::test]
 async fn routes_tcp_and_udp_to_matching_uploaders() {
@@ -78,7 +55,9 @@ async fn routes_tcp_and_udp_to_matching_uploaders() {
         .await
         .expect("uploader connects")
         .expect("accept");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Every uploader gets every metric at once, so once the file has them all,
+    // the tcp uploader has them queued and drains them on shutdown.
+    eventually(|| async { (read(&all).lines().count() >= 3).then_some(()) }).await;
     shutdown.cancel();
     running.await.expect("run task").expect("run succeeds");
 
@@ -135,7 +114,11 @@ async fn internal_metrics_are_reported_on_shutdown() {
     ));
     let shutdown = CancellationToken::new();
     let running = tokio::spawn(syphon::run(config, shutdown.clone()));
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    eventually(|| async {
+        let written = read(&out);
+        (written.contains("x 1 1\n") && written.contains("y 2 2\n")).then_some(())
+    })
+    .await;
     shutdown.cancel();
     running.await.expect("run task").expect("run succeeds");
 
@@ -148,7 +131,7 @@ async fn internal_metrics_are_reported_on_shutdown() {
 }
 
 #[tokio::test]
-async fn address_in_use_is_an_error() {
+async fn a_taken_address_stops_syphon() {
     let taken = StdTcpListener::bind("127.0.0.1:0").expect("bind");
     let port = taken.local_addr().expect("addr").port();
     let config = config(&format!(
@@ -170,7 +153,7 @@ async fn address_in_use_is_an_error() {
 }
 
 #[tokio::test]
-async fn invalid_pattern_is_an_error() {
+async fn an_invalid_pattern_stops_syphon() {
     let config = config("[[uploader.file]]\npath = \"x\"\npattern = \"(\"");
     let err = syphon::run(config, CancellationToken::new())
         .await

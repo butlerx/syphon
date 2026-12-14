@@ -2,6 +2,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use clap::{ArgAction, Parser};
 use tokio_util::sync::CancellationToken;
+use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 /// Versatile metrics processor, proxy and forwarder.
 ///
@@ -34,14 +35,17 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let level = match (cli.quiet, cli.verbose) {
-        (true, _) => log::LevelFilter::Error,
-        (false, 0) => log::LevelFilter::Info,
-        (false, 1) => log::LevelFilter::Debug,
-        (false, _) => log::LevelFilter::Trace,
+        (true, _) => LevelFilter::ERROR,
+        (false, 0) => LevelFilter::INFO,
+        (false, 1) => LevelFilter::DEBUG,
+        (false, _) => LevelFilter::TRACE,
     };
-    env_logger::Builder::new()
-        .filter_level(level)
-        .parse_default_env()
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(level.into())
+                .from_env_lossy(),
+        )
         .init();
 
     let result = match syphon::Config::load(&cli.config) {
@@ -54,7 +58,7 @@ async fn main() -> ExitCode {
     };
     result.map_or_else(
         |err| {
-            log::error!("{err}");
+            tracing::error!(error = %err, "syphon stopped");
             ExitCode::FAILURE
         },
         |()| ExitCode::SUCCESS,
@@ -76,6 +80,6 @@ async fn stop_on_signal(shutdown: CancellationToken) {
         _ = tokio::signal::ctrl_c() => {}
         () = terminate => {}
     }
-    log::info!("shutting down");
+    tracing::info!("shutting down");
     shutdown.cancel();
 }

@@ -6,6 +6,7 @@ mod otlp;
 mod prometheus;
 #[cfg(target_os = "linux")]
 mod raw;
+mod rejection;
 mod statsd;
 mod tcp;
 mod udp;

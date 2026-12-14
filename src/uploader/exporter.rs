@@ -20,7 +20,7 @@ use super::Sink;
 use crate::{
     Error,
     metric::Metric,
-    openmetrics::{Format, exposition},
+    openmetrics::{Format, Timestamps, exposition},
 };
 
 /// The latest sample of each series, keyed by its graphite series name.
@@ -44,7 +44,7 @@ impl Exporter {
                 address: listen.to_owned(),
                 source,
             })?;
-        log::info!("exporter serving http://{listen}/metrics");
+        tracing::info!(%listen, "exporter serving /metrics");
         let latest = Latest::default();
         let app = Router::new()
             .route("/metrics", get(scrape))
@@ -52,7 +52,7 @@ impl Exporter {
         let listen = listen.to_owned();
         tokio::spawn(async move {
             if let Err(err) = crate::http::serve(listener, app, shutdown).await {
-                log::error!("exporter on {listen}: {err}");
+                tracing::error!(%listen, error = %err, "exporter stopped");
             }
         });
         Ok(Self { latest })
@@ -95,6 +95,6 @@ async fn scrape(
     };
     (
         [(header::CONTENT_TYPE, format.content_type())],
-        exposition(current.iter().map(AsRef::as_ref), format, false),
+        exposition(current.iter().map(AsRef::as_ref), format, Timestamps::Omit),
     )
 }

@@ -10,7 +10,7 @@ mod statsd;
 mod tcp;
 mod udp;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use regex::Regex;
 use tokio::{
@@ -28,6 +28,12 @@ use crate::{
 
 /// Most metrics sent in one batch.
 const MAX_BATCH: usize = 1024;
+
+/// How long a network uploader waits to connect before failing the batch.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a network uploader waits for one batch to be sent and answered.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A destination for metrics.
 pub(crate) trait Sink: Send + 'static {
@@ -67,7 +73,7 @@ impl<S: Sink> Uploader<S> {
     /// Send everything until the channel closes. Waits for one metric, then takes
     /// whatever else is already queued, so busy periods go out in large batches.
     pub(crate) async fn run(mut self, mut rx: broadcast::Receiver<Arc<Metric>>) {
-        log::info!("uploader {} started", self.name);
+        tracing::info!(uploader = %self.name, "uploader started");
         let mut batch = Vec::with_capacity(MAX_BATCH);
         loop {
             let closed = match rx.recv().await {
@@ -86,17 +92,18 @@ impl<S: Sink> Uploader<S> {
                     Ok(()) => self.sent.add(batch.len() as u64),
                     Err(err) => {
                         self.errors.inc();
-                        log::warn!(
-                            "uploader {}: dropped {} metrics: {err}",
-                            self.name,
-                            batch.len()
+                        tracing::warn!(
+                            uploader = %self.name,
+                            dropped = batch.len(),
+                            error = %err,
+                            "send failed, batch dropped"
                         );
                     }
                 }
                 batch.clear();
             }
             if closed {
-                log::info!("uploader {} stopped", self.name);
+                tracing::info!(uploader = %self.name, "uploader stopped");
                 return;
             }
         }
@@ -129,7 +136,7 @@ impl<S: Sink> Uploader<S> {
     /// This uploader fell behind and the channel overwrote `n` metrics.
     fn lagged(&self, n: u64) {
         self.dropped.add(n);
-        log::warn!("uploader {} fell behind: dropped {n} metrics", self.name);
+        tracing::warn!(uploader = %self.name, dropped = n, "uploader fell behind");
     }
 }
 
@@ -229,7 +236,7 @@ pub(crate) async fn build(
         .enumerate()
         .filter(|(_, cfg)| cfg.enabled)
         .map(|(i, cfg)| {
-            let sink = push::Push::new(cfg.url.clone(), cfg.format, cfg.timestamps);
+            let sink = push::Push::new(cfg.url.clone(), cfg.format, cfg.timestamps.into());
             Uploader::new(stats, format!("openmetrics.{i}"), sink, &cfg.pattern).map(Built::Push)
         });
     let statsd = enabled("statsd", &config.statsd)

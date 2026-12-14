@@ -2,7 +2,7 @@
 
 use std::{io, sync::Arc};
 
-use tokio::{io::AsyncWriteExt, net::TcpStream};
+use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
 
 use super::{Sink, graphite};
 use crate::metric::Metric;
@@ -26,11 +26,16 @@ impl Sink for Tcp {
         let mut stream = if let Some(stream) = self.stream.take() {
             stream
         } else {
-            let stream = TcpStream::connect(&self.address).await?;
-            log::info!("connected to {}", self.address);
+            let stream =
+                timeout(super::CONNECT_TIMEOUT, TcpStream::connect(&self.address)).await??;
+            tracing::info!(address = %self.address, "tcp uploader connected");
             stream
         };
-        stream.write_all(graphite(batch).as_bytes()).await?;
+        timeout(
+            super::REQUEST_TIMEOUT,
+            stream.write_all(graphite(batch).as_bytes()),
+        )
+        .await??;
         // Only a stream that took the whole batch is kept; a broken one is
         // dropped here and the next batch reconnects.
         self.stream = Some(stream);

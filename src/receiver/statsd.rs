@@ -60,7 +60,7 @@ pub(super) async fn serve(
     let socket = UdpSocket::bind(&config.listen)
         .await
         .map_err(receiver_error("statsd", &config.listen))?;
-    log::info!("statsd receiver listening on {}", config.listen);
+    tracing::info!(receiver = "statsd", listen = %config.listen, "receiver listening");
     let mut aggregate = Aggregate::default();
     let mut flush = tokio::time::interval(config.interval.max(Duration::from_millis(100)));
     flush.tick().await;
@@ -77,7 +77,7 @@ pub(super) async fn serve(
                     .lines()
                     .filter_map(parse)
                     .for_each(|sample| aggregate.add(sample)),
-                Err(err) => log::warn!("statsd receiver on {}: {err}", config.listen),
+                Err(err) => tracing::warn!(receiver = "statsd", listen = %config.listen, error = %err, "receive failed"),
             },
         }
     }

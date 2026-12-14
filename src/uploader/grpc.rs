@@ -28,6 +28,8 @@ impl Grpc {
                 address: address.to_owned(),
                 source,
             })?
+            .connect_timeout(super::CONNECT_TIMEOUT)
+            .timeout(super::REQUEST_TIMEOUT)
             .connect_lazy();
         Ok(Self {
             client: Client::new(channel),

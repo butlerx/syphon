@@ -41,7 +41,7 @@ pub(super) async fn serve(
     // tokio has no raw socket type, but recv on a raw socket is the same syscall,
     // so a UdpSocket wrapper gives safe async reads. Each read is one IP packet.
     let socket = UdpSocket::from_std(socket.into()).map_err(error)?;
-    log::info!("udp receiver copying traffic to {target} (promiscuous)");
+    tracing::info!(receiver = "udp", %target, "copying traffic (promiscuous)");
 
     let mut buf = vec![0; MAX_PACKET];
     loop {
@@ -55,7 +55,9 @@ pub(super) async fn serve(
                     publisher.publish_graphite(&String::from_utf8_lossy(payload));
                 }
             }
-            Err(err) => log::warn!("udp receiver (promiscuous) on {listen}: {err}"),
+            Err(err) => {
+                tracing::warn!(receiver = "udp", %listen, error = %err, "receive failed (promiscuous)")
+            }
         }
     }
 }

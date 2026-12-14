@@ -1,6 +1,10 @@
 # syphon configuration. Every section is optional; this file shows the defaults
 # plus one example of each uploader.
 
+# After a shutdown signal, how long receivers and uploaders get to finish before
+# syphon exits anyway. Keep it under your orchestrator's kill deadline.
+shutdown-timeout = "25s"
+
 [metric]
 # Where syphon's own counters go.
 # "local" (or "") sends them through the uploaders below like any other metric.
@@ -34,8 +38,8 @@ listen  = "127.0.0.1:2006"
 # summaries use Prometheus suffixes (_bucket, _sum, _count). An empty listen
 # address turns that transport off.
 enabled     = false
-grpc_listen = "127.0.0.1:4317"
-http_listen = "127.0.0.1:4318"
+grpc-listen = "127.0.0.1:4317"
+http-listen = "127.0.0.1:4318"
 
 [openmetrics]
 # OpenMetrics or Prometheus text POSTed or PUT to any path. The Content-Type

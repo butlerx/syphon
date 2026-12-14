@@ -21,11 +21,9 @@ path = "src/lib.rs"
 axum                = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 cadence             = "1"
 clap                = { version = "4", features = ["derive"] }
-env_logger          = "0.11"
 futures-util        = { version = "0.3", default-features = false }
 gethostname         = "1"
 jiff                = { version = "0.2", default-features = false, features = ["std"] }
-log                 = "0.4"
 num-traits          = { version = "0.2", default-features = false, features = ["std"] }
 openmetrics-parser  = "0.5"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "metrics"] }
@@ -42,6 +40,8 @@ toml                = "1"
 tonic               = { version = "0.14", features = ["gzip"] }
 tonic-prost         = "0.14"
 tower-http          = { version = "0.7", features = ["catch-panic", "decompression-deflate", "decompression-gzip", "limit", "timeout"] }
+tracing             = "0.1"
+tracing-subscriber  = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt", "std"] }
 
 [dev-dependencies]
 flate2     = "1"

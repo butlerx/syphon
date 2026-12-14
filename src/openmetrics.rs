@@ -16,6 +16,30 @@ impl Format {
     }
 }
 
+/// Whether sample lines carry their timestamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Timestamps {
+    /// `name value timestamp`, in the format's unit.
+    Include,
+    /// `name value`: the reader stamps samples itself, as a scrape does.
+    Omit,
+}
+
+impl From<bool> for Timestamps {
+    fn from(include: bool) -> Self {
+        if include { Self::Include } else { Self::Omit }
+    }
+}
+
+/// Which names a character set applies to.
+#[derive(Clone, Copy)]
+enum Name {
+    /// A metric name: `[a-zA-Z0-9_:]`.
+    Metric,
+    /// A label name: `[a-zA-Z0-9_]`.
+    Label,
+}
+
 /// One sample line: `name{label="value",...} value [timestamp]`.
 ///
 /// Graphite paths allow characters OpenMetrics names don't, so anything outside
@@ -32,7 +56,7 @@ fn line(out: &mut String, metric_name: &str, metric: &Metric, timestamp: Option<
                 if i > 0 {
                     out.push(',');
                 }
-                out.push_str(&name(key, false));
+                out.push_str(&name(key, Name::Label));
                 out.push_str("=\"");
                 escape_value(out, value);
                 out.push('"');
@@ -55,14 +79,14 @@ fn line(out: &mut String, metric_name: &str, metric: &Metric, timestamp: Option<
 pub(crate) fn exposition<'a>(
     metrics: impl IntoIterator<Item = &'a Metric>,
     format: Format,
-    timestamps: bool,
+    timestamps: Timestamps,
 ) -> String {
     let mut named: Vec<_> = metrics
         .into_iter()
-        .map(|metric| (name(&metric.path, true), metric))
+        .map(|metric| (name(&metric.path, Name::Metric), metric))
         .collect();
     named.sort_by(|a, b| a.0.cmp(&b.0));
-    let timestamp = timestamps.then_some(format);
+    let timestamp = (timestamps == Timestamps::Include).then_some(format);
     let mut out = named.iter().fold(String::new(), |mut out, (name, metric)| {
         line(&mut out, name, metric, timestamp);
         out
@@ -73,9 +97,12 @@ pub(crate) fn exposition<'a>(
     out
 }
 
-/// A valid metric name (`colons` allowed) or label name (not allowed).
-fn name(raw: &str, colons: bool) -> String {
-    let valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || (colons && c == ':');
+/// A valid metric or label name: anything else becomes `_`, and a leading
+/// digit gets a `_` before it.
+fn name(raw: &str, kind: Name) -> String {
+    let valid = |c: char| {
+        c.is_ascii_alphanumeric() || c == '_' || (c == ':' && matches!(kind, Name::Metric))
+    };
     let cleaned: String = raw
         .chars()
         .map(|c| if valid(c) { c } else { '_' })
@@ -130,7 +157,7 @@ mod tests {
             2.5,
         );
         assert_eq!(
-            exposition([&m], Format::Prometheus, false),
+            exposition([&m], Format::Prometheus, Timestamps::Omit),
             "app_requests_total{_9host=\"a\\\\b\",dc=\"x\\\"y\"} 2.5\n"
         );
     }
@@ -142,11 +169,11 @@ mod tests {
             metric("1b", &[], f64::NEG_INFINITY),
         ];
         assert_eq!(
-            exposition(&metrics, Format::OpenMetrics, true),
+            exposition(&metrics, Format::OpenMetrics, Timestamps::Include),
             "_1b -Inf 1700000000\na NaN 1700000000\n# EOF\n"
         );
         assert_eq!(
-            exposition(&metrics, Format::Prometheus, true),
+            exposition(&metrics, Format::Prometheus, Timestamps::Include),
             "_1b -Inf 1700000000000\na NaN 1700000000000\n"
         );
     }

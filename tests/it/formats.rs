@@ -1,6 +1,4 @@
-//! OTLP, OpenMetrics and the exporter, end to end over real sockets.
-
-use std::{net::TcpListener as StdTcpListener, path::Path, time::Duration};
+use std::time::Duration;
 
 use opentelemetry_proto::tonic::{
     collector::metrics::v1::{
@@ -13,32 +11,9 @@ use opentelemetry_proto::tonic::{
     },
 };
 use prost::Message;
-use syphon::Config;
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-fn free_port() -> u16 {
-    StdTcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("bind an ephemeral port")
-        .port()
-}
-
-fn start(toml: &str, shutdown: &CancellationToken) -> JoinHandle<Result<(), syphon::Error>> {
-    let config: Config = toml::from_str(toml).expect("test config parses");
-    tokio::spawn(syphon::run(config, shutdown.clone()))
-}
-
-/// Retry `f` until it succeeds or two seconds pass.
-async fn eventually<T, F: Future<Output = Option<T>>>(mut f: impl FnMut() -> F) -> T {
-    for _ in 0..100 {
-        if let Some(value) = f().await {
-            return value;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("condition never held");
-}
+use super::{eventually, free_port, read, start};
 
 fn gauge(name: &str, value: f64, attrs: &[(&str, &str)]) -> ExportMetricsServiceRequest {
     ExportMetricsServiceRequest {
@@ -72,12 +47,8 @@ fn gauge(name: &str, value: f64, attrs: &[(&str, &str)]) -> ExportMetricsService
     }
 }
 
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
-}
-
 #[tokio::test]
-async fn otlp_in_exporter_out() {
+async fn otlp_metrics_are_served_by_the_exporter() {
     let (grpc, http, exporter) = (free_port(), free_port(), free_port());
     let shutdown = CancellationToken::new();
     let running = start(
@@ -91,8 +62,8 @@ async fn otlp_in_exporter_out() {
             enabled = false
             [otlp]
             enabled = true
-            grpc_listen = "127.0.0.1:{grpc}"
-            http_listen = "127.0.0.1:{http}"
+            grpc-listen = "127.0.0.1:{grpc}"
+            http-listen = "127.0.0.1:{http}"
             [[uploader.exporter]]
             listen = "127.0.0.1:{exporter}"
             pattern = "^app"
@@ -155,7 +126,7 @@ async fn otlp_in_exporter_out() {
 }
 
 #[tokio::test]
-async fn openmetrics_in_otlp_and_push_out() {
+async fn openmetrics_pushes_are_forwarded_as_otlp_and_openmetrics() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (via_otlp, via_push) = (dir.path().join("otlp.txt"), dir.path().join("push.txt"));
     let (front, back_grpc, back_push) = (free_port(), free_port(), free_port());
@@ -173,8 +144,8 @@ async fn openmetrics_in_otlp_and_push_out() {
             enabled = false
             [otlp]
             enabled = true
-            grpc_listen = "127.0.0.1:{back_grpc}"
-            http_listen = ""
+            grpc-listen = "127.0.0.1:{back_grpc}"
+            http-listen = ""
             [openmetrics]
             enabled = true
             listen = "127.0.0.1:{back_push}"
@@ -251,7 +222,7 @@ async fn openmetrics_in_otlp_and_push_out() {
 }
 
 #[tokio::test]
-async fn statsd_in_statsd_out() {
+async fn statsd_is_aggregated_and_forwarded_as_statsd() {
     let dir = tempfile::tempdir().expect("tempdir");
     let out = dir.path().join("statsd.txt");
     let (front, back) = (free_port(), free_port());
@@ -325,7 +296,7 @@ async fn statsd_in_statsd_out() {
 }
 
 #[tokio::test]
-async fn http_layers_decompress_and_limit() {
+async fn http_receivers_decode_gzip_and_refuse_oversized_bodies() {
     use std::io::Write;
 
     let (http, push) = (free_port(), free_port());
@@ -341,8 +312,8 @@ async fn http_layers_decompress_and_limit() {
             enabled = false
             [otlp]
             enabled = true
-            grpc_listen = ""
-            http_listen = "127.0.0.1:{http}"
+            grpc-listen = ""
+            http-listen = "127.0.0.1:{http}"
             [openmetrics]
             enabled = true
             listen = "127.0.0.1:{push}"

@@ -36,8 +36,9 @@ pub async fn run(config: Config, shutdown: CancellationToken) -> Result<(), Erro
     let stats = Arc::new(stats::Stats::default());
     let uploaders = uploader::build(&config.uploader, &stats, &shutdown).await?;
     let metric_endpoint = uploader::endpoint(&config.metric.endpoint, &stats)?;
+    let shutdown_timeout = config.shutdown_timeout;
     if uploaders.is_empty() {
-        log::warn!("no uploaders enabled: received metrics go nowhere");
+        tracing::warn!("no uploaders enabled: received metrics go nowhere");
     }
 
     let (sender, _) = broadcast::channel(CHANNEL_CAPACITY);
@@ -70,11 +71,17 @@ pub async fn run(config: Config, shutdown: CancellationToken) -> Result<(), Erro
     // Receivers and the stats reporter hold the last senders. Once they finish,
     // the channels close and each uploader drains its queue and returns.
     shutdown.cancel();
-    receivers.join_all().await;
-    if let Err(err) = stats_task.await {
-        log::error!("stats reporter failed: {err}");
+    let drain = async {
+        receivers.join_all().await;
+        if let Err(err) = stats_task.await {
+            tracing::error!(error = %err, "stats reporter failed");
+        }
+        uploader_tasks.join_all().await;
+    };
+    // One stuck uploader mustn't hold the process past the kill deadline.
+    if tokio::time::timeout(shutdown_timeout, drain).await.is_err() {
+        tracing::warn!(timeout = ?shutdown_timeout, "shutdown timed out: queued metrics dropped");
     }
-    uploader_tasks.join_all().await;
     result
 }
 

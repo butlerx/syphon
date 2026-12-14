@@ -21,7 +21,7 @@ pub(super) async fn serve(
     let listener = TcpListener::bind(&listen)
         .await
         .map_err(receiver_error("tcp", &listen))?;
-    log::info!("tcp receiver listening on {listen}");
+    tracing::info!(receiver = "tcp", %listen, "receiver listening");
     loop {
         let accepted = tokio::select! {
             () = shutdown.cancelled() => return Ok(()),
@@ -29,11 +29,11 @@ pub(super) async fn serve(
         };
         match accepted {
             Ok((stream, peer)) => {
-                log::debug!("tcp connection from {peer}");
+                tracing::debug!(receiver = "tcp", %peer, "connection accepted");
                 tokio::spawn(connection(stream, publisher.clone(), shutdown.clone()));
             }
             // Accept errors (fd exhaustion, aborted handshakes) are per connection.
-            Err(err) => log::warn!("tcp receiver on {listen}: accept failed: {err}"),
+            Err(err) => tracing::warn!(receiver = "tcp", %listen, error = %err, "accept failed"),
         }
     }
 }
@@ -48,7 +48,7 @@ async fn connection(stream: TcpStream, publisher: Publisher, shutdown: Cancellat
         match line {
             Some(Ok(line)) => publisher.publish_graphite(&line),
             Some(Err(err)) => {
-                log::warn!("tcp receiver: dropping connection: {err}");
+                tracing::warn!(receiver = "tcp", error = %err, "dropping connection");
                 return;
             }
             None => return,

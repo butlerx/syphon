@@ -13,7 +13,7 @@ use prost::Message;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use super::{Publisher, receiver_error};
+use super::{Publisher, receiver_error, rejection::Rejection};
 use crate::{
     Error,
     metric::{Metric, escape},
@@ -31,7 +31,7 @@ pub(super) async fn serve(
     let listener = TcpListener::bind(&listen)
         .await
         .map_err(receiver_error("prometheus", &listen))?;
-    log::info!("prometheus receiver listening on {listen}");
+    tracing::info!(receiver = "prometheus", %listen, "receiver listening");
     let app = Router::new()
         .route("/", get(async || INFO))
         .fallback(any(write))
@@ -41,31 +41,21 @@ pub(super) async fn serve(
         .map_err(receiver_error("prometheus", &listen))
 }
 
-async fn write(State(publisher): State<Publisher>, body: Bytes) -> (StatusCode, String) {
-    match decode(&body) {
-        Ok(request) => {
-            publisher.publish(metrics(request));
-            (StatusCode::NO_CONTENT, String::new())
-        }
-        Err(err) => {
-            log::debug!("prometheus receiver: bad request: {err}");
-            (StatusCode::BAD_REQUEST, err)
-        }
-    }
+async fn write(State(publisher): State<Publisher>, body: Bytes) -> Result<StatusCode, Rejection> {
+    publisher.publish(metrics(decode(&body)?));
+    Ok(StatusCode::NO_CONTENT)
 }
 
-fn decode(body: &[u8]) -> Result<WriteRequest, String> {
+fn decode(body: &[u8]) -> Result<WriteRequest, Rejection> {
     // Snappy states the decoded size up front; refuse a bomb before allocating.
-    let size = snap::raw::decompress_len(body).map_err(|err| format!("snappy: {err}"))?;
+    let size = snap::raw::decompress_len(body).map_err(Rejection::Snappy)?;
     if size > crate::http::BODY_LIMIT {
-        return Err(format!(
-            "snappy body decodes to {size} bytes, over the limit"
-        ));
+        return Err(Rejection::TooLarge(size));
     }
     let raw = snap::raw::Decoder::new()
         .decompress_vec(body)
-        .map_err(|err| format!("snappy: {err}"))?;
-    WriteRequest::decode(raw.as_slice()).map_err(|err| format!("protobuf: {err}"))
+        .map_err(Rejection::Snappy)?;
+    Ok(WriteRequest::decode(raw.as_slice())?)
 }
 
 /// One metric per sample. `__name__` becomes the path and the other labels tags,

@@ -20,7 +20,7 @@ use crate::{
     Error,
     config::{Config, UdpMode},
     metric::Metric,
-    stats::{Counter, Stats},
+    telemetry::{self, Telemetry},
 };
 
 /// The channel every receiver sends on and every uploader subscribes to.
@@ -30,14 +30,14 @@ pub(crate) type Sender = broadcast::Sender<Arc<Metric>>;
 #[derive(Clone)]
 pub(crate) struct Publisher {
     sender: Sender,
-    received: Counter,
+    received: metrics::Counter,
 }
 
 impl Publisher {
-    fn new(sender: &Sender, stats: &Stats, receiver: &'static str) -> Self {
+    fn new(sender: &Sender, telemetry: &Telemetry, receiver: &'static str) -> Self {
         Self {
             sender: sender.clone(),
-            received: stats.counter(format!("receiver.{receiver}.received")),
+            received: telemetry.counter(telemetry::RECEIVED, &[("otel.component.type", receiver)]),
         }
     }
 
@@ -45,7 +45,7 @@ impl Publisher {
     /// to, so the send error is ignored.
     fn publish(&self, metrics: impl IntoIterator<Item = Metric>) {
         metrics.into_iter().for_each(|metric| {
-            self.received.inc();
+            self.received.increment(1);
             let _ = self.sender.send(Arc::new(metric));
         });
     }
@@ -60,12 +60,12 @@ impl Publisher {
 pub(crate) fn spawn(
     config: &Config,
     sender: &Sender,
-    stats: &Stats,
+    telemetry: &Telemetry,
     shutdown: &CancellationToken,
 ) -> JoinSet<Result<(), Error>> {
     let mut tasks = JoinSet::new();
     if config.tcp.enabled {
-        let publisher = Publisher::new(sender, stats, "tcp");
+        let publisher = Publisher::new(sender, telemetry, "tcp");
         tasks.spawn(tcp::serve(
             config.tcp.listen.clone(),
             publisher,
@@ -76,17 +76,17 @@ pub(crate) fn spawn(
         let listen = config.udp.listen.clone();
         match config.udp.mode {
             UdpMode::Normal => {
-                let publisher = Publisher::new(sender, stats, "udp");
+                let publisher = Publisher::new(sender, telemetry, "udp");
                 tasks.spawn(udp::serve(listen, publisher, shutdown.clone()));
             }
             UdpMode::Promiscuous => {
-                let publisher = Publisher::new(sender, stats, "udp_promiscuous");
+                let publisher = Publisher::new(sender, telemetry, "udp_promiscuous");
                 tasks.spawn(promiscuous(listen, publisher, shutdown.clone()));
             }
         }
     }
     if config.prometheus.enabled {
-        let publisher = Publisher::new(sender, stats, "prometheus");
+        let publisher = Publisher::new(sender, telemetry, "prometheus");
         tasks.spawn(prometheus::serve(
             config.prometheus.listen.clone(),
             publisher,
@@ -95,7 +95,7 @@ pub(crate) fn spawn(
     }
     if config.otlp.enabled {
         if !config.otlp.grpc_listen.is_empty() {
-            let publisher = Publisher::new(sender, stats, "otlp_grpc");
+            let publisher = Publisher::new(sender, telemetry, "otlp_grpc");
             tasks.spawn(otlp::serve_grpc(
                 config.otlp.grpc_listen.clone(),
                 publisher,
@@ -103,7 +103,7 @@ pub(crate) fn spawn(
             ));
         }
         if !config.otlp.http_listen.is_empty() {
-            let publisher = Publisher::new(sender, stats, "otlp_http");
+            let publisher = Publisher::new(sender, telemetry, "otlp_http");
             tasks.spawn(otlp::serve_http(
                 config.otlp.http_listen.clone(),
                 publisher,
@@ -112,7 +112,7 @@ pub(crate) fn spawn(
         }
     }
     if config.openmetrics.enabled {
-        let publisher = Publisher::new(sender, stats, "openmetrics");
+        let publisher = Publisher::new(sender, telemetry, "openmetrics");
         tasks.spawn(openmetrics::serve(
             config.openmetrics.listen.clone(),
             publisher,
@@ -120,7 +120,7 @@ pub(crate) fn spawn(
         ));
     }
     if config.statsd.enabled {
-        let publisher = Publisher::new(sender, stats, "statsd");
+        let publisher = Publisher::new(sender, telemetry, "statsd");
         tasks.spawn(statsd::serve(
             config.statsd.clone(),
             publisher,
@@ -128,7 +128,7 @@ pub(crate) fn spawn(
         ));
     }
     if config.file.enabled {
-        let publisher = Publisher::new(sender, stats, "file");
+        let publisher = Publisher::new(sender, telemetry, "file");
         tasks.spawn(file::read(config.file.path.clone(), publisher));
     }
     tasks

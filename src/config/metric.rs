@@ -5,22 +5,19 @@ use std::time::Duration;
 use educe::Educe;
 use serde::{Deserialize, Serialize};
 
-use super::duration;
+use super::{Uploaders, duration};
 
-/// Where and how often syphon reports its own counters.
+/// Where and how often syphon reports its own metrics.
 #[derive(Clone, Debug, Deserialize, Serialize, Educe)]
 #[educe(Default)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Metric {
-    /// `local` (or empty) feeds them through the uploaders like any other metric.
-    /// `tcp://host:port` or `udp://host:port` sends them to that carbon endpoint only.
-    #[educe(Default = "local")]
-    pub endpoint: String,
-    /// How often counters are reported, e.g. `1m0s` or `30s`.
+    /// How often they're reported, e.g. `1m0s` or `30s`.
     #[educe(Default = Duration::from_secs(60))]
     #[serde(with = "duration")]
     pub interval: Duration,
-    /// Prefix for every internal metric. `{host}` is replaced with the hostname.
-    #[educe(Default = "syphon.{host}")]
-    pub prefix: String,
+    /// Where they're sent: the same uploader lists as `[uploader]`, e.g.
+    /// `[[metric.uploader.otlp]]`. With none, they go through `[uploader]`'s
+    /// uploaders like any other metric.
+    pub uploader: Uploaders,
 }

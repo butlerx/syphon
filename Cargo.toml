@@ -26,6 +26,8 @@ educe               = { version = "0.8", default-features = false, features = ["
 futures-util        = { version = "0.3", default-features = false }
 gethostname         = "1"
 jiff                = { version = "0.2", default-features = false, features = ["std"] }
+metrics             = "0.25"
+metrics-util        = { version = "0.21", default-features = false, features = ["registry"] }
 num-traits          = { version = "0.2", default-features = false, features = ["std"] }
 openmetrics-parser  = "0.5"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "metrics"] }

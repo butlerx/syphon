@@ -26,8 +26,8 @@ An uploader gives each send 10 seconds. A failed send is retried twice, after
 up to `[uploader] buffer` (100,000) per uploader; past that the oldest are
 dropped.
 
-It also reports its own counters (metrics received, sent, dropped and failed, and
-retries, per receiver and uploader) as graphite metrics.
+It also reports its own metrics, through any uploader: see
+[Internal metrics](#internal-metrics).
 
 ## Install
 
@@ -74,9 +74,7 @@ defaults with comments.
 
 ```toml
 [metric]
-endpoint = "local"          # or "tcp://host:port" / "udp://host:port"
 interval = "1m"
-prefix   = "syphon.{host}"
 
 [tcp]
 listen = "0.0.0.0:2003"
@@ -98,6 +96,35 @@ host    = "clickhouse.internal"
 port    = 2005
 pattern = "^app\\."         # regex on the metric path
 ```
+
+### Internal metrics
+
+Every `[metric] interval`, and once more on shutdown, syphon reports its own
+metrics. Names and attributes follow the OpenTelemetry semantic conventions;
+every series has `host.name`, and uploader series have `otel.component.type`
+(e.g. `tcp`) and `otel.component.name` (e.g. `tcp.0`). Counters count up from
+start-up.
+
+| Metric | Type | Notes |
+|---|---|---|
+| `syphon.receiver.data_point.received` | counter | `otel.component.type` is the receiver |
+| `syphon.uploader.data_point.exported` | counter | `error.type` is `timeout` or `send` when every attempt failed |
+| `syphon.uploader.data_point.dropped` | counter | `error.type` is `lagged` or `queue_full` |
+| `syphon.uploader.retries` | counter | batches sent again after a failure |
+| `syphon.uploader.queue.size` | gauge | metrics waiting to be sent |
+| `syphon.uploader.queue.capacity` | gauge | the uploader's `buffer` |
+| `syphon.uploader.send.duration` | histogram | seconds per batch, retries included: `_bucket` with `le`, `_sum`, `_count` |
+
+By default they go through `[uploader]`'s uploaders like any other metric. To
+send them elsewhere, in any format, give `[metric]` its own uploaders, with the
+same tables as `[uploader]`:
+
+```toml
+[[metric.uploader.exporter]]
+listen = "0.0.0.0:9090"     # syphon_uploader_data_point_exported{...} on /metrics
+```
+
+Prometheus and OpenMetrics output write the dots as underscores.
 
 ### Environment variables
 

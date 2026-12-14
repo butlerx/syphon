@@ -98,7 +98,6 @@ async fn internal_metrics_are_reported_on_shutdown() {
         r#"
         [metric]
         interval = "1h"
-        prefix = "syphon.test"
         [tcp]
         enabled = false
         [udp]
@@ -124,9 +123,61 @@ async fn internal_metrics_are_reported_on_shutdown() {
 
     let written = std::fs::read_to_string(&out).expect("out.txt");
     assert!(written.contains("x 1 1\n") && written.contains("y 2 2\n"));
+    let received = written
+        .lines()
+        .find(|line| line.starts_with("syphon.receiver.data_point.received;"))
+        .unwrap_or_else(|| panic!("no received counter in {written}"));
+    assert!(received.contains(";host.name="), "{received}");
     assert!(
-        written.contains("syphon.test.receiver.file.received 2 "),
-        "{written}"
+        received.contains(";otel.component.type=file 2 "),
+        "{received}"
+    );
+}
+
+#[tokio::test]
+async fn internal_metrics_can_have_their_own_uploaders() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data.txt");
+    let own = dir.path().join("own.txt");
+    let input = dir.path().join("in.txt");
+    std::fs::write(&input, "x 1 1\n").expect("write input");
+    let config = config(&format!(
+        r#"
+        [metric]
+        interval = "1h"
+        [[metric.uploader.file]]
+        path = "{own}"
+        [tcp]
+        enabled = false
+        [udp]
+        enabled = false
+        [file]
+        enabled = true
+        path = "{input}"
+        [[uploader.file]]
+        path = "{data}"
+        "#,
+        input = input.display(),
+        data = data.display(),
+        own = own.display(),
+    ));
+    let shutdown = CancellationToken::new();
+    let running = tokio::spawn(syphon::run(config, shutdown.clone()));
+    eventually(|| async { read(&data).contains("x 1 1\n").then_some(()) }).await;
+    shutdown.cancel();
+    running.await.expect("run task").expect("run succeeds");
+
+    let data = std::fs::read_to_string(&data).expect("data.txt");
+    assert_eq!(data, "x 1 1\n", "no internal metrics mixed in");
+    let own = std::fs::read_to_string(&own).expect("own.txt");
+    assert!(
+        own.contains("syphon.uploader.data_point.exported;host.name="),
+        "{own}"
+    );
+    assert!(own.contains("otel.component.name=file.0;"), "{own}");
+    assert!(
+        own.contains("otel.component.name=metric.file.0;"),
+        "the metric uploader reports itself too: {own}"
     );
 }
 

@@ -27,11 +27,6 @@ pub enum Error {
         /// Why it's invalid.
         source: Box<regex::Error>,
     },
-    /// `metric.endpoint` isn't `local`, `tcp://host:port` or `udp://host:port`.
-    #[error(
-        "invalid metric endpoint {0:?}: use \"local\", \"tcp://host:port\" or \"udp://host:port\""
-    )]
-    MetricEndpoint(String),
     /// A gRPC uploader's address isn't a valid URI.
     #[error("invalid grpc address {address}: {source}")]
     GrpcAddress {

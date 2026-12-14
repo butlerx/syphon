@@ -10,7 +10,7 @@ mod format;
 mod http;
 mod metric;
 mod receiver;
-mod stats;
+mod telemetry;
 mod uploader;
 
 use std::{sync::Arc, time::Duration};
@@ -31,9 +31,10 @@ const CHANNEL_CAPACITY: usize = 64 * 1024;
 /// Fails if the config is invalid or a receiver can't start, such as when its
 /// address is already in use.
 pub async fn run(config: Config, shutdown: CancellationToken) -> Result<(), Error> {
-    let stats = Arc::new(stats::Stats::default());
-    let uploaders = uploader::build(&config.uploader, &stats, &shutdown).await?;
-    let metric_endpoint = uploader::endpoint(&config.metric.endpoint, &stats)?;
+    let telemetry = Arc::new(telemetry::Telemetry::new());
+    let uploaders = uploader::build(&config.uploader, "", &telemetry, &shutdown).await?;
+    let metric_uploaders =
+        uploader::build(&config.metric.uploader, "metric.", &telemetry, &shutdown).await?;
     let shutdown_timeout = config.shutdown_timeout;
     if uploaders.is_empty() {
         tracing::warn!("no uploaders enabled: received metrics go nowhere");
@@ -45,34 +46,35 @@ pub async fn run(config: Config, shutdown: CancellationToken) -> Result<(), Erro
         uploader.spawn(&sender, &mut uploader_tasks);
     }
 
-    // Internal metrics go to their own endpoint if one is set, else through the pipeline.
-    let stats_sender = match metric_endpoint {
-        Some(endpoint) => {
-            let (own, _) = broadcast::channel(CHANNEL_CAPACITY);
-            endpoint.spawn(&own, &mut uploader_tasks);
-            own
+    // Syphon's own metrics go to their own uploaders if any are set, else
+    // through the pipeline like any other metric.
+    let telemetry_sender = if metric_uploaders.is_empty() {
+        sender.clone()
+    } else {
+        let (own, _) = broadcast::channel(CHANNEL_CAPACITY);
+        for uploader in metric_uploaders {
+            uploader.spawn(&own, &mut uploader_tasks);
         }
-        None => sender.clone(),
+        own
     };
-    let stats_task = tokio::spawn(report_stats(
-        Arc::clone(&stats),
-        stats::expand_prefix(&config.metric.prefix),
+    let telemetry_task = tokio::spawn(report_telemetry(
+        Arc::clone(&telemetry),
         config.metric.interval,
-        stats_sender,
+        telemetry_sender,
         shutdown.clone(),
     ));
 
-    let mut receivers = receiver::spawn(&config, &sender, &stats, &shutdown);
+    let mut receivers = receiver::spawn(&config, &sender, &telemetry, &shutdown);
     drop(sender);
     let result = supervise(&mut receivers, &shutdown).await;
 
-    // Receivers and the stats reporter hold the last senders. Once they finish,
+    // Receivers and the telemetry reporter hold the last senders. Once they finish,
     // the channels close and each uploader drains its queue and returns.
     shutdown.cancel();
     let drain = async {
         receivers.join_all().await;
-        if let Err(err) = stats_task.await {
-            tracing::error!(error = %err, "stats reporter failed");
+        if let Err(err) = telemetry_task.await {
+            tracing::error!(error = %err, "telemetry reporter failed");
         }
         uploader_tasks.join_all().await;
     };
@@ -105,10 +107,9 @@ async fn supervise(
     }
 }
 
-/// Send the counters every `interval`, and once more on shutdown.
-async fn report_stats(
-    stats: Arc<stats::Stats>,
-    prefix: String,
+/// Send syphon's own metrics every `interval`, and once more on shutdown.
+async fn report_telemetry(
+    telemetry: Arc<telemetry::Telemetry>,
     interval: Duration,
     sender: receiver::Sender,
     shutdown: CancellationToken,
@@ -120,12 +121,9 @@ async fn report_stats(
             () = shutdown.cancelled() => true,
             _ = ticker.tick() => false,
         };
-        stats
-            .report(&prefix, metric::now())
-            .into_iter()
-            .for_each(|m| {
-                let _ = sender.send(Arc::new(m));
-            });
+        telemetry.report(metric::now()).into_iter().for_each(|m| {
+            let _ = sender.send(Arc::new(m));
+        });
         if stop {
             return;
         }

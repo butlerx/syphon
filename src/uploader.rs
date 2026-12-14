@@ -19,9 +19,10 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use num_traits::ToPrimitive;
 use regex::Regex;
 use tokio::{
     sync::{
@@ -37,7 +38,7 @@ use crate::{
     Error,
     config::{NetUploader, Uploaders},
     metric::Metric,
-    stats::{Counter, Stats},
+    telemetry::{self, Telemetry},
 };
 
 /// Most metrics sent in one batch.
@@ -100,7 +101,7 @@ struct Retries {
     name: Arc<str>,
     left: u32,
     backoff: Duration,
-    counter: Counter,
+    counter: metrics::Counter,
 }
 
 impl<E: std::fmt::Display> Policy<Batch, (), E> for Retries {
@@ -114,7 +115,7 @@ impl<E: std::fmt::Display> Policy<Batch, (), E> for Retries {
         self.left -= 1;
         let wait = self.backoff;
         self.backoff *= 2;
-        self.counter.inc();
+        self.counter.increment(1);
         tracing::debug!(uploader = %self.name, error = %err, ?wait, "send failed, retrying");
         Some(tokio::time::sleep(wait))
     }
@@ -125,7 +126,11 @@ impl<E: std::fmt::Display> Policy<Batch, (), E> for Retries {
 }
 
 /// `sink` behind a timeout per attempt and retries around those.
-fn stack<S: Sink>(name: &Arc<str>, sink: S, retries: Counter) -> BoxService<Batch, (), BoxError> {
+fn stack<S: Sink>(
+    name: &Arc<str>,
+    sink: S,
+    retries: metrics::Counter,
+) -> BoxService<Batch, (), BoxError> {
     let policy = Retries {
         name: Arc::clone(name),
         left: RETRIES,
@@ -139,7 +144,7 @@ fn stack<S: Sink>(name: &Arc<str>, sink: S, retries: Counter) -> BoxService<Batc
         .service(SinkService(Arc::new(Mutex::new(sink))))
 }
 
-/// A sink plus its filter, queue and counters, ready to run.
+/// A sink plus its filter, queue and metrics, ready to run.
 pub(crate) struct Uploader {
     name: Arc<str>,
     service: BoxService<Batch, (), BoxError>,
@@ -148,20 +153,53 @@ pub(crate) struct Uploader {
     buffer: usize,
     /// The queue has been full since the last batch started; warned once.
     overflowing: bool,
-    sent: Counter,
-    dropped: Counter,
-    errors: Counter,
+    meters: Meters,
 }
 
-/// A send in flight, and how many metrics it carries.
+/// An uploader's own metrics: see [`crate::telemetry`].
+struct Meters {
+    exported: metrics::Counter,
+    timed_out: metrics::Counter,
+    failed: metrics::Counter,
+    lagged: metrics::Counter,
+    overflowed: metrics::Counter,
+    queue_size: metrics::Gauge,
+    queue_capacity: metrics::Gauge,
+    duration: metrics::Histogram,
+}
+
+impl Meters {
+    fn new(telemetry: &Telemetry, kind: &'static str, name: &str) -> Self {
+        let component = [("otel.component.type", kind), ("otel.component.name", name)];
+        let with_error = |error| {
+            let [kind, name] = component;
+            [kind, name, ("error.type", error)]
+        };
+        Self {
+            exported: telemetry.counter(telemetry::EXPORTED, &component),
+            timed_out: telemetry.counter(telemetry::EXPORTED, &with_error("timeout")),
+            failed: telemetry.counter(telemetry::EXPORTED, &with_error("send")),
+            lagged: telemetry.counter(telemetry::DROPPED, &with_error("lagged")),
+            overflowed: telemetry.counter(telemetry::DROPPED, &with_error("queue_full")),
+            queue_size: telemetry.gauge(telemetry::QUEUE_SIZE, &component),
+            queue_capacity: telemetry.gauge(telemetry::QUEUE_CAPACITY, &component),
+            duration: telemetry.histogram(telemetry::SEND_DURATION, &component),
+        }
+    }
+}
+
+/// A send in flight: how many metrics it carries, when it started, and the send.
 type Sending = (
     usize,
+    Instant,
     <BoxService<Batch, (), BoxError> as Service<Batch>>::Future,
 );
 
 impl Uploader {
+    /// An uploader of type `kind` (`tcp`, `otlp`, ...) named `name` (`tcp.0`).
     pub(crate) fn new(
-        stats: &Stats,
+        telemetry: &Telemetry,
+        kind: &'static str,
         name: String,
         sink: impl Sink,
         pattern: &str,
@@ -170,25 +208,29 @@ impl Uploader {
             pattern: pattern.to_owned(),
             source: Box::new(source),
         })?;
+        let retries = telemetry.counter(
+            telemetry::RETRIES,
+            &[
+                ("otel.component.type", kind),
+                ("otel.component.name", &name),
+            ],
+        );
+        let meters = Meters::new(telemetry, kind, &name);
         let name: Arc<str> = name.into();
         Ok(Self {
-            service: stack(
-                &name,
-                sink,
-                stats.counter(format!("uploader.{name}.retries")),
-            ),
-            buffer: Uploaders::default().buffer.get(),
+            service: stack(&name, sink, retries),
             overflowing: false,
-            sent: stats.counter(format!("uploader.{name}.sent")),
-            dropped: stats.counter(format!("uploader.{name}.dropped")),
-            errors: stats.counter(format!("uploader.{name}.errors")),
+            meters,
             name,
             filter,
-        })
+            buffer: 0,
+        }
+        .with_buffer(Uploaders::default().buffer))
     }
 
     fn with_buffer(mut self, buffer: NonZeroUsize) -> Self {
         self.buffer = buffer.get();
+        self.meters.queue_capacity.set(gauge_value(self.buffer));
         self
     }
 
@@ -214,6 +256,7 @@ impl Uploader {
                 self.overflowing = false;
                 sending = Some(self.start(batch).await);
             }
+            self.meters.queue_size.set(gauge_value(queue.len()));
             if closed && sending.is_none() {
                 tracing::info!(uploader = %self.name, "uploader stopped");
                 return;
@@ -227,11 +270,12 @@ impl Uploader {
                     Err(broadcast::error::RecvError::Lagged(n)) => self.lagged(n),
                     Err(broadcast::error::RecvError::Closed) => closed = true,
                 },
-                result = async { sending.as_mut().expect("guarded").1.as_mut().await },
+                result = async { sending.as_mut().expect("guarded").2.as_mut().await },
                     if sending.is_some() =>
                 {
-                    let (len, _) = sending.take().expect("guarded");
-                    self.finish(len, result);
+                    let (len, started, _) = sending.take().expect("guarded");
+                    self.meters.duration.record(started.elapsed());
+                    self.finish(len, &result);
                 }
             }
         }
@@ -240,18 +284,24 @@ impl Uploader {
     /// Start sending `batch`.
     async fn start(&mut self, batch: Batch) -> Sending {
         let len = batch.len();
+        let started = Instant::now();
         let future = match self.service.ready().await {
             Ok(service) => service.call(batch),
             Err(err) => Box::pin(std::future::ready(Err(err))),
         };
-        (len, future)
+        (len, started, future)
     }
 
-    fn finish(&self, len: usize, result: Result<(), BoxError>) {
+    fn finish(&self, len: usize, result: &Result<(), BoxError>) {
+        let len = len as u64;
         match result {
-            Ok(()) => self.sent.add(len as u64),
+            Ok(()) => self.meters.exported.increment(len),
             Err(err) => {
-                self.errors.inc();
+                if err.is::<tower::timeout::error::Elapsed>() {
+                    self.meters.timed_out.increment(len);
+                } else {
+                    self.meters.failed.increment(len);
+                }
                 tracing::warn!(
                     uploader = %self.name,
                     dropped = len,
@@ -286,7 +336,7 @@ impl Uploader {
         }
         if queue.len() == self.buffer {
             queue.pop_front();
-            self.dropped.inc();
+            self.meters.overflowed.increment(1);
             if !self.overflowing {
                 self.overflowing = true;
                 tracing::warn!(
@@ -301,41 +351,56 @@ impl Uploader {
 
     /// This uploader fell behind and the channel overwrote `n` metrics.
     fn lagged(&self, n: u64) {
-        self.dropped.add(n);
+        self.meters.lagged.increment(n);
         tracing::warn!(uploader = %self.name, dropped = n, "uploader fell behind");
     }
 }
 
-/// Build every enabled uploader. Fails on the first invalid pattern or address,
-/// or an exporter that can't bind its port.
+/// A count as a gauge value. Counts past 2^53 lose precision, which a queue
+/// length never reaches.
+fn gauge_value(count: usize) -> f64 {
+    count.to_f64().unwrap_or(f64::MAX)
+}
+
+/// Build every enabled uploader. Each is named `{prefix}{list}.{index}`, e.g.
+/// `tcp.0`, or `metric.tcp.0` for those sending syphon's own metrics. Fails on
+/// the first invalid pattern or address, or an exporter that can't bind its port.
 pub(crate) async fn build(
     config: &Uploaders,
-    stats: &Stats,
+    prefix: &str,
+    telemetry: &Telemetry,
     shutdown: &CancellationToken,
 ) -> Result<Vec<Uploader>, Error> {
-    let enabled = |list: &'static str, cfgs: &[NetUploader]| {
+    let name = |list: &str, i: usize| format!("{prefix}{list}.{i}");
+    let net = |list: &'static str, cfgs: &[NetUploader]| {
         cfgs.iter()
             .enumerate()
             .filter(|(_, cfg)| cfg.enabled)
-            .map(move |(i, cfg)| {
+            .map(|(i, cfg)| {
                 (
-                    format!("{list}.{i}"),
+                    list,
+                    name(list, i),
                     format!("{}:{}", cfg.host, cfg.port),
                     cfg.pattern.clone(),
                 )
             })
             .collect::<Vec<_>>()
     };
-    let tcp = enabled("tcp", &config.tcp)
+    let tcp = net("tcp", &config.tcp)
         .into_iter()
-        .map(|(name, addr, pattern)| Uploader::new(stats, name, tcp::Tcp::new(addr), &pattern));
-    let udp = enabled("udp", &config.udp)
+        .map(|(kind, name, addr, pattern)| {
+            Uploader::new(telemetry, kind, name, tcp::Tcp::new(addr), &pattern)
+        });
+    let udp = net("udp", &config.udp)
         .into_iter()
-        .map(|(name, addr, pattern)| Uploader::new(stats, name, udp::Udp::new(addr), &pattern));
-    let grpc = enabled("grpc", &config.grpc)
+        .map(|(kind, name, addr, pattern)| {
+            Uploader::new(telemetry, kind, name, udp::Udp::new(addr), &pattern)
+        });
+    let grpc = net("grpc", &config.grpc)
         .into_iter()
-        .map(|(name, addr, pattern)| {
-            grpc::Grpc::new(&addr).and_then(|sink| Uploader::new(stats, name, sink, &pattern))
+        .map(|(kind, name, addr, pattern)| {
+            grpc::Grpc::new(&addr)
+                .and_then(|sink| Uploader::new(telemetry, kind, name, sink, &pattern))
         });
     let file = config
         .file
@@ -343,12 +408,8 @@ pub(crate) async fn build(
         .enumerate()
         .filter(|(_, cfg)| cfg.enabled)
         .map(|(i, cfg)| {
-            Uploader::new(
-                stats,
-                format!("file.{i}"),
-                file::File::new(cfg.path.clone()),
-                &cfg.pattern,
-            )
+            let sink = file::File::new(cfg.path.clone());
+            Uploader::new(telemetry, "file", name("file", i), sink, &cfg.pattern)
         });
     let otlp = config
         .otlp
@@ -356,8 +417,9 @@ pub(crate) async fn build(
         .enumerate()
         .filter(|(_, cfg)| cfg.enabled)
         .map(|(i, cfg)| {
-            otlp::Otlp::new(&cfg.endpoint)
-                .and_then(|sink| Uploader::new(stats, format!("otlp.{i}"), sink, &cfg.pattern))
+            otlp::Otlp::new(&cfg.endpoint).and_then(|sink| {
+                Uploader::new(telemetry, "otlp", name("otlp", i), sink, &cfg.pattern)
+            })
         });
     let push = config
         .openmetrics
@@ -366,12 +428,14 @@ pub(crate) async fn build(
         .filter(|(_, cfg)| cfg.enabled)
         .map(|(i, cfg)| {
             let sink = push::Push::new(cfg.url.clone(), cfg.format, cfg.timestamps.into());
-            Uploader::new(stats, format!("openmetrics.{i}"), sink, &cfg.pattern)
+            let name = name("openmetrics", i);
+            Uploader::new(telemetry, "openmetrics", name, sink, &cfg.pattern)
         });
-    let statsd = enabled("statsd", &config.statsd)
+    let statsd = net("statsd", &config.statsd)
         .into_iter()
-        .map(|(name, addr, pattern)| {
-            statsd::Statsd::new(&addr).and_then(|sink| Uploader::new(stats, name, sink, &pattern))
+        .map(|(kind, name, addr, pattern)| {
+            statsd::Statsd::new(&addr)
+                .and_then(|sink| Uploader::new(telemetry, kind, name, sink, &pattern))
         });
     let mut built: Vec<Uploader> = tcp
         .chain(udp)
@@ -388,9 +452,11 @@ pub(crate) async fn build(
         .filter(|(_, cfg)| cfg.enabled)
     {
         let sink = exporter::Exporter::bind(&cfg.listen, cfg.expire, shutdown.clone()).await?;
+        let name = name("exporter", i);
         built.push(Uploader::new(
-            stats,
-            format!("exporter.{i}"),
+            telemetry,
+            "exporter",
+            name,
             sink,
             &cfg.pattern,
         )?);
@@ -399,22 +465,6 @@ pub(crate) async fn build(
         .into_iter()
         .map(|u| u.with_buffer(config.buffer))
         .collect())
-}
-
-/// The uploader for the internal metrics endpoint: `tcp://host:port` or
-/// `udp://host:port`. `local` or empty means none: they go through the pipeline.
-pub(crate) fn endpoint(endpoint: &str, stats: &Stats) -> Result<Option<Uploader>, Error> {
-    const NAME: &str = "metric_endpoint";
-    match endpoint.split_once("://") {
-        None if endpoint.is_empty() || endpoint == "local" => Ok(None),
-        Some(("tcp", addr)) if !addr.is_empty() => {
-            Uploader::new(stats, NAME.into(), tcp::Tcp::new(addr.into()), ".*").map(Some)
-        }
-        Some(("udp", addr)) if !addr.is_empty() => {
-            Uploader::new(stats, NAME.into(), udp::Udp::new(addr.into()), ".*").map(Some)
-        }
-        _ => Err(Error::MetricEndpoint(endpoint.to_owned())),
-    }
 }
 
 #[cfg(test)]
@@ -426,6 +476,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::telemetry::tests::value;
 
     /// Fails its first `failures` sends, or hangs on every send if `hang` is set.
     struct Flaky {
@@ -458,8 +509,8 @@ mod tests {
 
     async fn send(failures: u32, hang: bool) -> (Result<(), BoxError>, u32, u64) {
         let calls = Arc::new(AtomicU32::new(0));
-        let stats = Stats::default();
-        let retries = stats.counter("retries");
+        let telemetry = Telemetry::new();
+        let retries = telemetry.counter(telemetry::RETRIES, &[]);
         let sink = Flaky {
             calls: Arc::clone(&calls),
             failures,
@@ -467,7 +518,13 @@ mod tests {
         };
         let service = stack(&Arc::from("test"), sink, retries.clone());
         let result = service.oneshot(batch()).await;
-        (result, calls.load(Ordering::SeqCst), retries.take())
+        let retries = telemetry
+            .report(0)
+            .into_iter()
+            .find(|m| m.path == telemetry::RETRIES)
+            .and_then(|m| m.value.to_u64())
+            .expect("retries reported");
+        (result, calls.load(Ordering::SeqCst), retries)
     }
 
     #[tokio::test(start_paused = true)]
@@ -507,14 +564,14 @@ mod tests {
     /// all are sent, over a channel of only 8. Returns the batches the sink got
     /// and the dropped count.
     async fn stalled(count: usize, buffer: usize) -> (Vec<Vec<String>>, u64) {
-        let stats = Stats::default();
+        let telemetry = Telemetry::new();
         let open = Arc::new(tokio::sync::Notify::new());
         let got = Arc::default();
         let sink = Gate {
             open: Arc::clone(&open),
             got: Arc::clone(&got),
         };
-        let uploader = Uploader::new(&stats, "test".into(), sink, ".*")
+        let uploader = Uploader::new(&telemetry, "test", "test.0".into(), sink, ".*")
             .expect("valid pattern")
             .with_buffer(NonZeroUsize::new(buffer).expect("not zero"));
         let (sender, _) = broadcast::channel(8);
@@ -533,7 +590,11 @@ mod tests {
         drop(sender);
         tasks.join_all().await;
         let got = std::mem::take(&mut *got.lock().expect("test lock"));
-        (got, stats.counter("uploader.test.dropped").take())
+        let dropped = value(&telemetry, telemetry::DROPPED, ("error.type", "queue_full"));
+        (
+            got,
+            dropped.and_then(|v| v.to_u64()).expect("dropped reported"),
+        )
     }
 
     #[tokio::test]

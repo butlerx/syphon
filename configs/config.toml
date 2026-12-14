@@ -6,14 +6,15 @@
 shutdown-timeout = "25s"
 
 [metric]
-# Where syphon's own counters go.
-# "local" (or "") sends them through the uploaders below like any other metric.
-# "tcp://host:port" or "udp://host:port" sends them to that carbon endpoint only.
-endpoint = "local"
-# How often counters are reported.
+# syphon's own metrics (syphon.receiver.*, syphon.uploader.*), named after the
+# OpenTelemetry semantic conventions and tagged with host.name. How often they're
+# reported:
 interval = "1m"
-# Prefix for every internal metric. {host} becomes the hostname, dots replaced.
-prefix   = "syphon.{host}"
+# With no [[metric.uploader.*]] tables they go through the uploaders below, like
+# any other metric. Any uploader type works here, e.g. a scrape endpoint:
+#
+# [[metric.uploader.exporter]]
+# listen = "0.0.0.0:9090"
 
 # Receivers
 

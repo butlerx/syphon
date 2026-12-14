@@ -83,7 +83,7 @@ mod tests {
                 ("SYPHON_SHUTDOWN_TIMEOUT", "10s"),
                 ("SYPHON_OTLP__GRPC_LISTEN", "0.0.0.0:4317"),
                 ("SYPHON_UPLOADER__BUFFER", "5"),
-                ("SYPHON_METRIC__PREFIX", "123"),
+                ("SYPHON_FILE__PATH", "123"),
                 ("UNRELATED", "ignored"),
             ],
         )
@@ -93,7 +93,7 @@ mod tests {
         assert_eq!(config.shutdown_timeout, Duration::from_secs(10));
         assert_eq!(config.otlp.grpc_listen, "0.0.0.0:4317");
         assert_eq!(config.uploader.buffer.get(), 5);
-        assert_eq!(config.metric.prefix, "123");
+        assert_eq!(config.file.path, "123");
         assert_eq!(config.uploader.tcp.len(), 1, "file lists survive");
     }
 

@@ -166,4 +166,21 @@ mod tests {
             "_1b -Inf 1700000000000\na NaN 1700000000000\n"
         );
     }
+
+    #[test]
+    fn dotted_names_and_tags_become_underscores() {
+        let m = metric(
+            "syphon.uploader.send.duration_bucket",
+            &[
+                ("host.name", "h"),
+                ("le", "0.5"),
+                ("otel.component.name", "tcp.0"),
+            ],
+            3.0,
+        );
+        assert_eq!(
+            exposition([&m], Format::Prometheus, Timestamps::Omit),
+            "syphon_uploader_send_duration_bucket{host_name=\"h\",le=\"0.5\",otel_component_name=\"tcp.0\"} 3\n"
+        );
+    }
 }

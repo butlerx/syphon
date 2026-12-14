@@ -28,6 +28,10 @@ mode    = "normal"
 [tcp]
 enabled = true
 listen  = "127.0.0.1:2003"
+# "promiscuous" copies segments sent to the port from a raw socket and
+# reassembles each connection, so another process can own the port. Linux
+# only, and needs CAP_NET_RAW.
+mode    = "normal"
 
 [prometheus]
 # Prometheus remote write. Point remote_write.url at http://<listen>/write.

@@ -6,7 +6,7 @@ use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 /// Versatile metrics processor, proxy and forwarder.
 ///
-/// syphon accepts graphite (TCP, UDP or snooped from live UDP traffic), Prometheus
+/// syphon accepts graphite (TCP, UDP, or snooped from live TCP or UDP traffic), Prometheus
 /// remote write, OTLP, OpenMetrics, StatsD and files, and forwards metrics as
 /// graphite, carbon-clickhouse gRPC, OTLP, OpenMetrics, StatsD, a scrape endpoint
 /// or files.

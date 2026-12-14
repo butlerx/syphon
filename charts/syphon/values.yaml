@@ -10,8 +10,8 @@ env: []
 config: {}
 
 imagePullSecrets: []
-nameOverride: ""
-fullnameOverride: ""
+nameOverride: ''
+fullnameOverride: ''
 
 podSecurityContext: {}
 # fsGroup: 2000

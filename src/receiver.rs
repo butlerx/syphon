@@ -4,7 +4,6 @@ mod file;
 mod openmetrics;
 mod otlp;
 mod prometheus;
-#[cfg(target_os = "linux")]
 mod raw;
 mod rejection;
 mod statsd;
@@ -13,12 +12,14 @@ mod udp;
 
 use std::sync::Arc;
 
+use raw::Protocol;
+
 use tokio::{sync::broadcast, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Error,
-    config::{Config, UdpMode},
+    config::{Config, ListenMode},
     metric::Metric,
     telemetry::{self, Telemetry},
 };
@@ -65,23 +66,38 @@ pub(crate) fn spawn(
 ) -> JoinSet<Result<(), Error>> {
     let mut tasks = JoinSet::new();
     if config.tcp.enabled {
-        let publisher = Publisher::new(sender, telemetry, "tcp");
-        tasks.spawn(tcp::serve(
-            config.tcp.listen.clone(),
-            publisher,
-            shutdown.clone(),
-        ));
+        let listen = config.tcp.listen.clone();
+        match config.tcp.mode {
+            ListenMode::Normal => {
+                let publisher = Publisher::new(sender, telemetry, "tcp");
+                tasks.spawn(tcp::serve(listen, publisher, shutdown.clone()));
+            }
+            ListenMode::Promiscuous => {
+                let publisher = Publisher::new(sender, telemetry, "tcp_promiscuous");
+                tasks.spawn(raw::serve(
+                    listen,
+                    Protocol::Tcp,
+                    publisher,
+                    shutdown.clone(),
+                ));
+            }
+        }
     }
     if config.udp.enabled {
         let listen = config.udp.listen.clone();
         match config.udp.mode {
-            UdpMode::Normal => {
+            ListenMode::Normal => {
                 let publisher = Publisher::new(sender, telemetry, "udp");
                 tasks.spawn(udp::serve(listen, publisher, shutdown.clone()));
             }
-            UdpMode::Promiscuous => {
+            ListenMode::Promiscuous => {
                 let publisher = Publisher::new(sender, telemetry, "udp_promiscuous");
-                tasks.spawn(promiscuous(listen, publisher, shutdown.clone()));
+                tasks.spawn(raw::serve(
+                    listen,
+                    Protocol::Udp,
+                    publisher,
+                    shutdown.clone(),
+                ));
             }
         }
     }
@@ -132,26 +148,6 @@ pub(crate) fn spawn(
         tasks.spawn(file::read(config.file.path.clone(), publisher));
     }
     tasks
-}
-
-#[cfg(target_os = "linux")]
-use raw::serve as promiscuous;
-
-/// Raw sockets that see another process's UDP traffic are Linux-only.
-#[cfg(not(target_os = "linux"))]
-fn promiscuous(
-    listen: String,
-    _publisher: Publisher,
-    _shutdown: CancellationToken,
-) -> std::future::Ready<Result<(), Error>> {
-    std::future::ready(Err(Error::Receiver {
-        receiver: "udp (promiscuous)",
-        address: listen,
-        source: std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "promiscuous mode needs Linux raw sockets",
-        ),
-    }))
 }
 
 /// A receiver's error, with its name and address attached.

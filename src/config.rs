@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 
 pub use metric::Metric;
 pub use receiver::{
-    FileReceiver, OpenMetricsReceiver, OtlpReceiver, PrometheusReceiver, StatsdReceiver,
-    TcpReceiver, UdpMode, UdpReceiver,
+    FileReceiver, ListenMode, OpenMetricsReceiver, OtlpReceiver, PrometheusReceiver,
+    StatsdReceiver, TcpReceiver, UdpReceiver,
 };
 pub use uploader::{NetUploader, TextFormat, Uploaders};
 
@@ -72,7 +72,7 @@ mod tests {
     fn default_config_file_parses() {
         let config: Config = toml::from_str(DEFAULT_CONFIG).expect("shipped config parses");
         assert_eq!(config.uploader.file.len(), 1);
-        assert_eq!(config.udp.mode, UdpMode::Normal);
+        assert_eq!(config.udp.mode, ListenMode::Normal);
     }
 
     #[test]

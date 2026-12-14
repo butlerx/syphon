@@ -37,26 +37,26 @@ destinations. See [Recipes](#recipes).
 Each receiver and uploader is a section in the config file. Receivers are off
 unless noted; every uploader table can be repeated.
 
-| Receiver | Section | Default listen |
-|---|---|---|
-| Graphite plaintext, TCP | `[tcp]` | `127.0.0.1:2003` (on) |
-| Graphite plaintext, UDP; or promiscuous copy of another process's port (Linux) | `[udp]` | `127.0.0.1:2003` (on) |
-| Prometheus remote write | `[prometheus]` | `127.0.0.1:2006`, path `/write` |
-| OpenTelemetry OTLP, gRPC and HTTP | `[otlp]` | `127.0.0.1:4317`, `127.0.0.1:4318` |
-| OpenMetrics or Prometheus text, POST or PUT | `[openmetrics]` | `127.0.0.1:2007` |
-| StatsD and DogStatsD, UDP, aggregated per interval | `[statsd]` | `127.0.0.1:8125` |
-| A file of graphite lines, read once at start-up | `[file]` | — |
+| Receiver                                                                       | Section         | Default listen                     |
+| ------------------------------------------------------------------------------ | --------------- | ---------------------------------- |
+| Graphite plaintext, TCP; or promiscuous copy of another process's port (Linux) | `[tcp]`         | `127.0.0.1:2003` (on)              |
+| Graphite plaintext, UDP; or promiscuous copy of another process's port (Linux) | `[udp]`         | `127.0.0.1:2003` (on)              |
+| Prometheus remote write                                                        | `[prometheus]`  | `127.0.0.1:2006`, path `/write`    |
+| OpenTelemetry OTLP, gRPC and HTTP                                              | `[otlp]`        | `127.0.0.1:4317`, `127.0.0.1:4318` |
+| OpenMetrics or Prometheus text, POST or PUT                                    | `[openmetrics]` | `127.0.0.1:2007`                   |
+| StatsD and DogStatsD, UDP, aggregated per interval                             | `[statsd]`      | `127.0.0.1:8125`                   |
+| A file of graphite lines, read once at start-up                                | `[file]`        | —                                  |
 
-| Uploader | Section |
-|---|---|
-| Graphite plaintext, TCP | `[[uploader.tcp]]` |
-| Graphite plaintext, UDP | `[[uploader.udp]]` |
-| [carbon-clickhouse](https://github.com/go-graphite/carbon-clickhouse) gRPC | `[[uploader.grpc]]` |
-| OpenTelemetry OTLP, gRPC | `[[uploader.otlp]]` |
-| OpenMetrics or Prometheus text, pushed (e.g. a Pushgateway) | `[[uploader.openmetrics]]` |
-| A `/metrics` endpoint for Prometheus to scrape | `[[uploader.exporter]]` |
-| StatsD over UDP, with DogStatsD tags | `[[uploader.statsd]]` |
-| Append graphite lines to a file | `[[uploader.file]]` |
+| Uploader                                                                   | Section                    |
+| -------------------------------------------------------------------------- | -------------------------- |
+| Graphite plaintext, TCP                                                    | `[[uploader.tcp]]`         |
+| Graphite plaintext, UDP                                                    | `[[uploader.udp]]`         |
+| [carbon-clickhouse](https://github.com/go-graphite/carbon-clickhouse) gRPC | `[[uploader.grpc]]`        |
+| OpenTelemetry OTLP, gRPC                                                   | `[[uploader.otlp]]`        |
+| OpenMetrics or Prometheus text, pushed (e.g. a Pushgateway)                | `[[uploader.openmetrics]]` |
+| A `/metrics` endpoint for Prometheus to scrape                             | `[[uploader.exporter]]`    |
+| StatsD over UDP, with DogStatsD tags                                       | `[[uploader.statsd]]`      |
+| Append graphite lines to a file                                            | `[[uploader.file]]`        |
 
 Every uploader sees every metric and sends the ones whose path matches its
 `pattern` regex (default: everything), so one stream can fan out to several
@@ -70,8 +70,8 @@ From crates.io:
 cargo install syphon
 ```
 
-Or download a binary for Linux (x86_64, aarch64) or macOS (Intel, Apple
-silicon) from the [releases page](https://github.com/butlerx/syphon/releases).
+Or download a binary for Linux (x86_64, aarch64) or macOS (Intel, Apple silicon)
+from the [releases page](https://github.com/butlerx/syphon/releases).
 
 Or build the container image. It uses the default config, listening on every
 interface:
@@ -105,10 +105,10 @@ It waits at most `shutdown-timeout` (25s).
 
 ## Recipes
 
-Each recipe is a complete config. A receiver section left out keeps its default; the
-only uploaders are the ones the file lists.
-`syphon --print` shows all of them with comments, and
-[`configs/config.toml`](configs/config.toml) is the same file.
+Each recipe is a complete config. A receiver section left out keeps its default;
+the only uploaders are the ones the file lists. `syphon --print` shows all of
+them with comments, and [`configs/config.toml`](configs/config.toml) is the same
+file.
 
 ### Relay graphite to several backends
 
@@ -176,14 +176,23 @@ Point an SDK or collector's OTLP exporter at `grpc://syphon:4317` or
 ### Snoop on a carbon relay's port
 
 ```toml
+[tcp]
+listen = "0.0.0.0:2003"
+mode   = "promiscuous"
+
 [udp]
 listen = "0.0.0.0:2003"
 mode   = "promiscuous"
 ```
 
-syphon doesn't bind the port. It reads a raw socket and copies every UDP packet
-addressed to it, so it can sit beside a carbon relay that already owns port
-2003. It needs Linux and `CAP_NET_RAW`:
+syphon doesn't bind the port. It reads a raw socket and copies every packet
+addressed to it, so it can sit beside a carbon relay that already owns
+port 2003. For TCP it puts each connection's segments back in order and cuts
+them into lines. Only another process can accept the connections, so with
+nothing listening on the port there's nothing to copy. The copy is best effort:
+if the kernel drops a segment before syphon reads it, the line it broke is lost
+and syphon picks up at the next newline, as it does for a connection it joins
+mid-stream. It needs Linux and `CAP_NET_RAW`:
 
 ```sh
 sudo setcap cap_net_raw+ep "$(command -v syphon)"
@@ -196,7 +205,8 @@ sudo setcap cap_net_raw+ep "$(command -v syphon)"
 An uploader gives each send 10 seconds. A failed send is retried twice, after
 200ms and then 400ms, before the batch is dropped. Meanwhile new metrics queue,
 up to `[uploader] buffer` (100,000) per uploader; past that the oldest are
-dropped. Drops and failures show up in the [internal metrics](#internal-metrics).
+dropped. Drops and failures show up in the
+[internal metrics](#internal-metrics).
 
 ### Environment variables
 
@@ -209,8 +219,8 @@ SYPHON_SHUTDOWN_TIMEOUT=10s
 SYPHON_OTLP__GRPC_LISTEN=0.0.0.0:4317
 ```
 
-An unknown `SYPHON_` key or an invalid value stops syphon at start-up.
-Uploaders are lists, so they can only be set in the file.
+An unknown `SYPHON_` key or an invalid value stops syphon at start-up. Uploaders
+are lists, so they can only be set in the file.
 
 ### Internal metrics
 
@@ -220,15 +230,15 @@ every series has `host.name`, and uploader series have `otel.component.type`
 (e.g. `tcp`) and `otel.component.name` (e.g. `tcp.0`). Counters count up from
 start-up.
 
-| Metric | Type | Notes |
-|---|---|---|
-| `syphon.receiver.data_point.received` | counter | `otel.component.type` is the receiver |
-| `syphon.uploader.data_point.exported` | counter | `error.type` is `timeout` or `send` when every attempt failed |
-| `syphon.uploader.data_point.dropped` | counter | `error.type` is `lagged` or `queue_full` |
-| `syphon.uploader.retries` | counter | batches sent again after a failure |
-| `syphon.uploader.queue.size` | gauge | metrics waiting to be sent |
-| `syphon.uploader.queue.capacity` | gauge | the uploader's `buffer` |
-| `syphon.uploader.send.duration` | histogram | seconds per batch, retries included: `_bucket` with `le`, `_sum`, `_count` |
+| Metric                                | Type      | Notes                                                                      |
+| ------------------------------------- | --------- | -------------------------------------------------------------------------- |
+| `syphon.receiver.data_point.received` | counter   | `otel.component.type` is the receiver                                      |
+| `syphon.uploader.data_point.exported` | counter   | `error.type` is `timeout` or `send` when every attempt failed              |
+| `syphon.uploader.data_point.dropped`  | counter   | `error.type` is `lagged` or `queue_full`                                   |
+| `syphon.uploader.retries`             | counter   | batches sent again after a failure                                         |
+| `syphon.uploader.queue.size`          | gauge     | metrics waiting to be sent                                                 |
+| `syphon.uploader.queue.capacity`      | gauge     | the uploader's `buffer`                                                    |
+| `syphon.uploader.send.duration`       | histogram | seconds per batch, retries included: `_bucket` with `le`, `_sum`, `_count` |
 
 By default they go through `[uploader]`'s uploaders like any other metric. To
 send them elsewhere, in any format, give `[metric]` its own uploaders, with the
@@ -249,27 +259,28 @@ add `# HELP` and `# TYPE` lines: `syphon_uploader_send_duration_seconds_bucket`,
 
 ### Naming across formats
 
-Graphite paths and tags are the common form. Histograms and summaries from
-OTLP, OpenMetrics and Prometheus use Prometheus suffixes (`_bucket` with an `le`
-tag, `_sum`, `_count`, a `quantile` tag), so a series looks the same whichever
-way it arrived. Tags are kept as they arrived and passed on unchanged to
-OTLP, OpenMetrics and Prometheus. Only graphite output percent-encodes, and only
-what its syntax forbids: whitespace and `;` anywhere, `!` `^` `=` in a tag
-name, and a leading `~` in a tag value. `route=/a` stays `route=/a`. Going out to OpenMetrics, characters a metric name can't
-hold become `_`: `app.requests` is served as `app_requests`.
+Graphite paths and tags are the common form. Histograms and summaries from OTLP,
+OpenMetrics and Prometheus use Prometheus suffixes (`_bucket` with an `le` tag,
+`_sum`, `_count`, a `quantile` tag), so a series looks the same whichever way it
+arrived. Tags are kept as they arrived and passed on unchanged to OTLP,
+OpenMetrics and Prometheus. Only graphite output percent-encodes, and only what
+its syntax forbids: whitespace and `;` anywhere, `!` `^` `=` in a tag name, and
+a leading `~` in a tag value. `route=/a` stays `route=/a`. Going out to
+OpenMetrics, characters a metric name can't hold become `_`: `app.requests` is
+served as `app_requests`.
 
 ### Types, descriptions and units
 
 Where a source says what a metric is, syphon keeps it:
 
-| Source | Type | Description | Unit |
-|---|---|---|---|
-| OpenMetrics text | `# TYPE` | `# HELP` | `# UNIT` |
-| Prometheus text | `# TYPE` | `# HELP` | none |
-| OTLP | gauge; counter for a monotonic cumulative sum; histogram; summary | `description` | `unit` |
-| StatsD | gauge: every value restarts each interval | none | none |
-| Internal metrics | counter, gauge or histogram | yes | yes |
-| Graphite, Prometheus remote write | unknown | none | none |
+| Source                            | Type                                                              | Description   | Unit     |
+| --------------------------------- | ----------------------------------------------------------------- | ------------- | -------- |
+| OpenMetrics text                  | `# TYPE`                                                          | `# HELP`      | `# UNIT` |
+| Prometheus text                   | `# TYPE`                                                          | `# HELP`      | none     |
+| OTLP                              | gauge; counter for a monotonic cumulative sum; histogram; summary | `description` | `unit`   |
+| StatsD                            | gauge: every value restarts each interval                         | none          | none     |
+| Internal metrics                  | counter, gauge or histogram                                       | yes           | yes      |
+| Graphite, Prometheus remote write | unknown                                                           | none          | none     |
 
 OpenMetrics and Prometheus output write `# HELP` and `# TYPE` per family (none
 for unknown), and counters end in `_total`. A family's name ends with its unit
@@ -295,8 +306,8 @@ Resource and data point attributes become tags. The OTLP uploader sends from a
 Each interval, counters report their sum (scaled by the sample rate), gauges
 their last value (and keep it), sets their distinct count, and timers,
 histograms and distributions `.count`, `.sum`, `.mean`, `.lower`, `.upper`,
-`.median` and `.p<N>` for each configured percentile. DogStatsD `#tags`
-become tags.
+`.median` and `.p<N>` for each configured percentile. DogStatsD `#tags` become
+tags.
 
 ## Development
 
@@ -310,4 +321,5 @@ mise run check   # format, lint, test, audit
 
 ## Licence
 
-Copyright © 2020 [Cian Butler](https://github.com/butlerx). [Apache 2.0](./LICENSE).
+Copyright © 2020 [Cian Butler](https://github.com/butlerx).
+[Apache 2.0](./LICENSE).

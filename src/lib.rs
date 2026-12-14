@@ -6,11 +6,9 @@
 
 mod config;
 mod error;
+mod format;
 mod http;
 mod metric;
-mod openmetrics;
-mod otlp;
-mod proto;
 mod receiver;
 mod stats;
 mod uploader;

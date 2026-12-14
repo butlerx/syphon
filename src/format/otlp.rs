@@ -22,7 +22,7 @@ use opentelemetry_proto::tonic::{
     resource::v1::Resource,
 };
 
-use crate::metric::{Metric, escape};
+use crate::{format::graphite::escape, metric::Metric};
 
 /// `DataPointFlags.FLAG_NO_RECORDED_VALUE`: the point is a gap, not a value.
 const NO_RECORDED_VALUE: u32 = 1;

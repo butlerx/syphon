@@ -6,7 +6,7 @@ use opentelemetry_proto::tonic::collector::metrics::v1::metrics_service_client::
 use tonic::transport::{Channel, Endpoint};
 
 use super::Sink;
-use crate::{Error, metric::Metric, otlp};
+use crate::{Error, format::otlp, metric::Metric};
 
 pub(crate) struct Otlp {
     client: MetricsServiceClient<Channel>,

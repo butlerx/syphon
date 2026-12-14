@@ -15,9 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Publisher, receiver_error, rejection::Rejection};
 use crate::{
-    Error,
-    metric::{Metric, escape},
-    proto::prometheus::WriteRequest,
+    Error, format::graphite::escape, format::proto::prometheus::WriteRequest, metric::Metric,
 };
 
 const INFO: &str = "syphon: Prometheus remote write receiver. POST snappy-compressed WriteRequests to any path.\n\
@@ -90,7 +88,7 @@ fn metrics(request: WriteRequest) -> impl Iterator<Item = Metric> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proto::prometheus::{Label, Sample, TimeSeries};
+    use crate::format::proto::prometheus::{Label, Sample, TimeSeries};
 
     fn label(name: &str, value: &str) -> Label {
         Label {

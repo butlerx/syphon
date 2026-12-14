@@ -288,8 +288,3 @@ pub(crate) fn endpoint(endpoint: &str, stats: &Stats) -> Result<Option<Built>, E
         _ => Err(Error::MetricEndpoint(endpoint.to_owned())),
     }
 }
-
-/// Graphite plaintext for a batch: one line per metric.
-fn graphite(batch: &[Arc<Metric>]) -> String {
-    batch.iter().map(ToString::to_string).collect()
-}

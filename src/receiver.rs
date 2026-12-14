@@ -52,7 +52,7 @@ impl Publisher {
 
     /// Parse graphite plaintext and broadcast every metric in it.
     fn publish_graphite(&self, text: &str) {
-        self.publish(crate::metric::parse_graphite(text, crate::metric::now()));
+        self.publish(crate::format::graphite::parse(text, crate::metric::now()));
     }
 }
 

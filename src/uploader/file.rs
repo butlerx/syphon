@@ -4,8 +4,8 @@ use std::{io, sync::Arc};
 
 use tokio::{fs::OpenOptions, io::AsyncWriteExt};
 
-use super::{Sink, graphite};
-use crate::metric::Metric;
+use super::Sink;
+use crate::{format::graphite, metric::Metric};
 
 pub(crate) struct File {
     path: String,
@@ -30,7 +30,7 @@ impl Sink for File {
                     .await?
             }
         };
-        file.write_all(graphite(batch).as_bytes()).await?;
+        file.write_all(graphite::lines(batch).as_bytes()).await?;
         file.flush().await?;
         self.file = Some(file);
         Ok(())

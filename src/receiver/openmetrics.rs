@@ -24,8 +24,8 @@ use tokio_util::sync::CancellationToken;
 use super::{Publisher, receiver_error, rejection::Rejection};
 use crate::{
     Error,
-    metric::{self, Metric, escape},
-    openmetrics::Format,
+    format::{graphite::escape, openmetrics::Format},
+    metric::{self, Metric},
 };
 
 pub(super) async fn serve(

@@ -19,8 +19,8 @@ use tokio_util::sync::CancellationToken;
 use super::Sink;
 use crate::{
     Error,
+    format::openmetrics::{Format, Timestamps, exposition},
     metric::Metric,
-    openmetrics::{Format, Timestamps, exposition},
 };
 
 /// The latest sample of each series, keyed by its graphite series name.

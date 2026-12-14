@@ -6,8 +6,8 @@ use reqwest::header::CONTENT_TYPE;
 
 use super::Sink;
 use crate::{
+    format::openmetrics::{Format, Timestamps, exposition},
     metric::Metric,
-    openmetrics::{Format, Timestamps, exposition},
 };
 
 pub(crate) struct Push {

@@ -22,7 +22,8 @@ use super::{Publisher, receiver_error};
 use crate::{
     Error,
     config::StatsdReceiver,
-    metric::{self, Metric, escape},
+    format::graphite::escape,
+    metric::{self, Metric},
 };
 
 const MAX_DATAGRAM: usize = 65_535;

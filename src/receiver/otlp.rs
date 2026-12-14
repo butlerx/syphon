@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use tonic::{codec::CompressionEncoding, transport::Server};
 
 use super::{Publisher, receiver_error, rejection::Rejection};
-use crate::{Error, metric, otlp};
+use crate::{Error, format::otlp, metric};
 
 const PROTOBUF: &str = "application/x-protobuf";
 

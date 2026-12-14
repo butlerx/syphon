@@ -4,8 +4,8 @@ use std::{io, sync::Arc};
 
 use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
 
-use super::{Sink, graphite};
-use crate::metric::Metric;
+use super::Sink;
+use crate::{format::graphite, metric::Metric};
 
 pub(crate) struct Tcp {
     address: String,
@@ -33,7 +33,7 @@ impl Sink for Tcp {
         };
         timeout(
             super::REQUEST_TIMEOUT,
-            stream.write_all(graphite(batch).as_bytes()),
+            stream.write_all(graphite::lines(batch).as_bytes()),
         )
         .await??;
         // Only a stream that took the whole batch is kept; a broken one is

@@ -12,8 +12,8 @@ use tonic_prost::ProstCodec;
 use super::Sink;
 use crate::{
     Error,
+    format::proto::carbon::{self, Empty, Payload, Point},
     metric::Metric,
-    proto::carbon::{self, Empty, Payload, Point},
 };
 
 pub(crate) struct Grpc {

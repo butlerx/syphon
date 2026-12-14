@@ -19,7 +19,10 @@ use tokio_util::sync::CancellationToken;
 use super::Sink;
 use crate::{
     Error,
-    format::openmetrics::{Format, Timestamps, exposition},
+    format::{
+        graphite,
+        openmetrics::{Format, Timestamps, exposition},
+    },
     metric::Metric,
 };
 
@@ -66,7 +69,11 @@ impl Sink for Exporter {
         self.latest
             .lock()
             .expect("exporter lock is never held across a panic")
-            .extend(batch.iter().map(|m| (m.series(), (Arc::clone(m), now))));
+            .extend(
+                batch
+                    .iter()
+                    .map(|m| (graphite::series(m), (Arc::clone(m), now))),
+            );
         std::future::ready(Ok(()))
     }
 }

@@ -12,7 +12,10 @@ use tonic_prost::ProstCodec;
 use super::Sink;
 use crate::{
     Error,
-    format::proto::carbon::{self, Empty, Payload, Point},
+    format::{
+        graphite,
+        proto::carbon::{self, Empty, Payload, Point},
+    },
     metric::Metric,
 };
 
@@ -57,7 +60,7 @@ impl Sink for Grpc {
 /// Carbon timestamps are u32 seconds, which last until 2106.
 fn point(metric: &Metric) -> carbon::Metric {
     carbon::Metric {
-        metric: metric.series(),
+        metric: graphite::series(metric),
         points: vec![Point {
             timestamp: u32::try_from(metric.timestamp).unwrap_or(u32::MAX),
             value: metric.value,

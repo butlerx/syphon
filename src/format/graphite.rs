@@ -9,27 +9,25 @@ use std::{
 
 use crate::metric::Metric;
 
-impl Metric {
-    /// The series name with its tags, as graphite and carbon-clickhouse expect:
-    /// `path;key=value;key=value`.
-    pub(crate) fn series(&self) -> String {
-        self.tags
-            .iter()
-            .fold(self.path.clone(), |series, (key, value)| {
-                series + ";" + key + "=" + value
-            })
-    }
+/// The series name with its tags, as graphite and carbon-clickhouse expect:
+/// `path;key=value;key=value`.
+pub(crate) fn series(metric: &Metric) -> String {
+    metric
+        .tags
+        .iter()
+        .fold(metric.path.clone(), |series, (key, value)| {
+            series + ";" + key + "=" + value
+        })
 }
 
-/// The graphite plaintext line, newline included.
-impl fmt::Display for Metric {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.path)?;
-        self.tags
-            .iter()
-            .try_for_each(|(key, value)| write!(f, ";{key}={value}"))?;
-        writeln!(f, " {} {}", self.value, self.timestamp)
-    }
+/// Write `metric` as one graphite plaintext line, newline included.
+pub(crate) fn write_line(out: &mut impl Write, metric: &Metric) -> fmt::Result {
+    out.write_str(&metric.path)?;
+    metric
+        .tags
+        .iter()
+        .try_for_each(|(key, value)| write!(out, ";{key}={value}"))?;
+    writeln!(out, " {} {}", metric.value, metric.timestamp)
 }
 
 /// Graphite plaintext for a batch: one line per metric.
@@ -131,7 +129,7 @@ mod tests {
             [(&"dc".into(), &"x".into()), (&"host".into(), &"a".into())]
         );
         assert_eq!(m.to_string(), "cpu;dc=x;host=a 3 1\n");
-        assert_eq!(m.series(), "cpu;dc=x;host=a");
+        assert_eq!(series(&m), "cpu;dc=x;host=a");
     }
 
     #[test]

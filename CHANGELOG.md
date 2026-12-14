@@ -9,7 +9,7 @@
 * OpenMetrics and Prometheus names of metrics with units gain a unit suffix: syphon_uploader_send_duration is now syphon_uploader_send_duration_seconds.
 * graphite output no longer percent-encodes characters such as `/`, `:` or `+`: route=%2Fa is now route=/a.
 * counters served as OpenMetrics or Prometheus text now end in _total, e.g. an OTLP sum http.requests becomes http_requests_total, and families gain # TYPE lines.
-* [metric] endpoint and prefix are removed; use [[metric.uploader.tcp]] or [[metric.uploader.udp]] for a carbon endpoint. Internal metric names, tags and counter semantics change as above.
+* [metric] endpoint and prefix are removed; use [[metric.uploader.tcp]] or [[metric.uploader.udp]] for a carbon endpoint. Internal metrics follow the OpenTelemetry semantic conventions: syphon.receiver.data_point.received, syphon.uploader.data_point.exported, syphon.uploader.data_point.dropped, syphon.uploader.retries, syphon.uploader.queue.size, syphon.uploader.queue.capacity and syphon.uploader.send.duration, tagged otel.component.type, otel.component.name and host.name. Counters are now cumulative from start-up instead of counting since the last report, so graph them with a rate or derivative. See [Internal metrics](https://github.com/butlerx/syphon#internal-metrics).
 * Error::ParseConfig's source is now a config::ConfigError, not a toml::de::Error.
 * config keys are kebab-case. In [otlp], grpc_listen and http_listen are now grpc-listen and http-listen.
 * invalid config keys are now rejected, uploader ports must be 0-65535, and the file receiver reads its file once instead of spinning at EOF.

@@ -56,7 +56,7 @@ pub(super) async fn serve(
                 }
             }
             Err(err) => {
-                tracing::warn!(receiver = "udp", %listen, error = %err, "receive failed (promiscuous)")
+                tracing::warn!(receiver = "udp", %listen, error = %err, "receive failed (promiscuous)");
             }
         }
     }

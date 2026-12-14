@@ -59,16 +59,21 @@ impl Sink for Udp {
 
 /// Graphite lines grouped into datagrams of at most `MAX_DATAGRAM` bytes.
 fn pack(batch: &[Arc<Metric>]) -> Vec<String> {
-    batch
-        .iter()
-        .map(|m| graphite::line(m))
-        .fold(Vec::new(), |mut datagrams: Vec<String>, line| {
-            match datagrams.last_mut() {
-                Some(last) if last.len() + line.len() <= MAX_DATAGRAM => last.push_str(&line),
-                _ => datagrams.push(line),
+    let mut datagrams: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for metric in batch {
+        line.clear();
+        graphite::write_line(&mut line, metric);
+        match datagrams.last_mut() {
+            Some(last) if last.len() + line.len() <= MAX_DATAGRAM => last.push_str(&line),
+            _ => {
+                let mut datagram = String::with_capacity(MAX_DATAGRAM.max(line.len()));
+                datagram.push_str(&line);
+                datagrams.push(datagram);
             }
-            datagrams
-        })
+        }
+    }
+    datagrams
 }
 
 #[cfg(test)]

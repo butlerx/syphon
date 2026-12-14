@@ -9,7 +9,10 @@
 //! Outbound, metrics keep their kind where OTLP has one (see [`to_request`]),
 //! with their tags as attributes.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use num_traits::ToPrimitive;
 
@@ -96,12 +99,14 @@ fn from_metric(metric: &OtlpMetric, resource: &Tags, now: u64) -> Vec<Metric> {
                 .filter(|p| p.flags & NO_RECORDED_VALUE == 0)
                 .flat_map(|p| {
                     let time = p.time_unix_nano;
-                    [series.point("_count", &p.attributes, None, count_f64(p.count), time)]
+                    let tags = series.tags(&p.attributes);
+                    [series.point("_count", &tags, None, count_f64(p.count), time)]
                         .into_iter()
                         .chain(
                             p.sum
-                                .map(|sum| series.point("_sum", &p.attributes, None, sum, time)),
+                                .map(|sum| series.point("_sum", &tags, None, sum, time)),
                         )
+                        .collect::<Vec<_>>()
                 })
                 .collect()
         }
@@ -128,16 +133,23 @@ struct Series<'a> {
 }
 
 impl Series<'_> {
+    /// A data point's tags: the resource's, then the point's own. Built once
+    /// per data point and shared by every series it makes.
+    fn tags(&self, attributes: &[KeyValue]) -> Tags {
+        let mut all = self.resource.clone();
+        all.extend(tags(attributes));
+        all
+    }
+
     fn point(
         &self,
         suffix: &str,
-        attributes: &[KeyValue],
+        tags: &Tags,
         extra: Option<(&str, String)>,
         value: f64,
         time: u64,
     ) -> Metric {
-        let mut all = self.resource.clone();
-        all.extend(tags(attributes));
+        let mut all = tags.clone();
         all.extend(extra.map(|(k, v)| (k.to_owned(), v)));
         Metric {
             path: format!("{}{suffix}", self.name),
@@ -162,7 +174,13 @@ fn numbers(series: &Series<'_>, points: &[NumberDataPoint]) -> Vec<Metric> {
                 // Rounds past 2^53, which graphite stores as f64 anyway.
                 number_data_point::Value::AsInt(v) => v.to_f64()?,
             };
-            Some(series.point("", &p.attributes, None, value, p.time_unix_nano))
+            Some(series.point(
+                "",
+                &series.tags(&p.attributes),
+                None,
+                value,
+                p.time_unix_nano,
+            ))
         })
         .collect()
 }
@@ -170,6 +188,7 @@ fn numbers(series: &Series<'_>, points: &[NumberDataPoint]) -> Vec<Metric> {
 /// `_bucket` per bound (cumulative, as Prometheus `le` buckets are), `_count`, `_sum`.
 fn histogram(series: &Series<'_>, p: &HistogramDataPoint) -> Vec<Metric> {
     let time = p.time_unix_nano;
+    let tags = series.tags(&p.attributes);
     let bounds = p
         .explicit_bounds
         .iter()
@@ -181,19 +200,11 @@ fn histogram(series: &Series<'_>, p: &HistogramDataPoint) -> Vec<Metric> {
     });
     bounds
         .zip(cumulative)
-        .map(|(le, count)| {
-            series.point(
-                "_bucket",
-                &p.attributes,
-                Some(("le", le)),
-                count_f64(count),
-                time,
-            )
-        })
-        .chain([series.point("_count", &p.attributes, None, count_f64(p.count), time)])
+        .map(|(le, count)| series.point("_bucket", &tags, Some(("le", le)), count_f64(count), time))
+        .chain([series.point("_count", &tags, None, count_f64(p.count), time)])
         .chain(
             p.sum
-                .map(|sum| series.point("_sum", &p.attributes, None, sum, time)),
+                .map(|sum| series.point("_sum", &tags, None, sum, time)),
         )
         .collect()
 }
@@ -201,20 +212,21 @@ fn histogram(series: &Series<'_>, p: &HistogramDataPoint) -> Vec<Metric> {
 /// One series per quantile, `_count` and `_sum`.
 fn summary(series: &Series<'_>, p: &SummaryDataPoint) -> Vec<Metric> {
     let time = p.time_unix_nano;
+    let tags = series.tags(&p.attributes);
     p.quantile_values
         .iter()
         .map(|q| {
             series.point(
                 "",
-                &p.attributes,
+                &tags,
                 Some(("quantile", bound(q.quantile))),
                 q.value,
                 time,
             )
         })
         .chain([
-            series.point("_count", &p.attributes, None, count_f64(p.count), time),
-            series.point("_sum", &p.attributes, None, p.sum, time),
+            series.point("_count", &tags, None, count_f64(p.count), time),
+            series.point("_sum", &tags, None, p.sum, time),
         ])
         .collect()
 }
@@ -267,20 +279,21 @@ fn seconds(nanos: u64, now: u64) -> u64 {
 pub(crate) fn to_request<'a>(
     metrics: impl IntoIterator<Item = &'a Metric>,
 ) -> ExportMetricsServiceRequest {
-    let mut out = Vec::new();
+    let mut out = Numbers::default();
     let mut groups: BTreeMap<GroupKey<'a>, Group<'a>> = BTreeMap::new();
     for metric in metrics {
         match group_key(metric) {
             Some(key) => groups.entry(key).or_default().parts.push(metric),
-            None => out.push(number_metric(metric)),
+            None => out.add(metric),
         }
     }
     for (key, group) in groups {
         match group.assemble(&key) {
-            Some(metric) => out.push(metric),
-            None => out.extend(group.parts.iter().map(|m| number_metric(m))),
+            Some(metric) => out.metrics.push(metric),
+            None => group.parts.iter().for_each(|m| out.add(m)),
         }
     }
+    let out = out.metrics;
     ExportMetricsServiceRequest {
         resource_metrics: vec![ResourceMetrics {
             resource: Some(Resource {
@@ -297,13 +310,48 @@ pub(crate) fn to_request<'a>(
 }
 
 /// A counter as a cumulative monotonic sum; anything else as a gauge.
-fn number_metric(m: &Metric) -> OtlpMetric {
-    let data_points = vec![NumberDataPoint {
+/// OTLP metrics being built, with gauges and counters of one name sharing a
+/// metric: one entry with many data points, not one metric per point.
+#[derive(Default)]
+struct Numbers<'a> {
+    metrics: Vec<OtlpMetric>,
+    /// Where each name's gauge or counter is in `metrics`.
+    index: HashMap<(&'a str, bool), usize>,
+}
+
+impl<'a> Numbers<'a> {
+    fn add(&mut self, m: &'a Metric) {
+        let key = (m.path.as_str(), m.kind == Kind::Counter);
+        let existing = self
+            .index
+            .get(&key)
+            .and_then(|i| self.metrics.get_mut(*i))
+            .and_then(|metric| match &mut metric.data {
+                Some(Data::Sum(Sum { data_points, .. }) | Data::Gauge(Gauge { data_points })) => {
+                    Some(data_points)
+                }
+                _ => None,
+            });
+        if let Some(points) = existing {
+            points.push(number_point(m));
+        } else {
+            self.index.insert(key, self.metrics.len());
+            self.metrics.push(number_metric(m));
+        }
+    }
+}
+
+fn number_point(m: &Metric) -> NumberDataPoint {
+    NumberDataPoint {
         attributes: attributes(m.tags.iter()),
         time_unix_nano: nanos(m.timestamp),
         value: Some(number_data_point::Value::AsDouble(m.value)),
         ..NumberDataPoint::default()
-    }];
+    }
+}
+
+fn number_metric(m: &Metric) -> OtlpMetric {
+    let data_points = vec![number_point(m)];
     let data = if m.kind == Kind::Counter {
         Data::Sum(Sum {
             data_points,
@@ -730,12 +778,43 @@ mod tests {
             .collect();
         let out = to_request(&parts);
         let metrics = &out.resource_metrics[0].scope_metrics[0].metrics;
-        assert_eq!(metrics.len(), parts.len());
-        assert!(
-            metrics
-                .iter()
-                .all(|m| matches!(m.data, Some(Data::Gauge(_))))
-        );
+        let points: Vec<usize> = metrics
+            .iter()
+            .map(|m| match &m.data {
+                Some(Data::Gauge(g)) => g.data_points.len(),
+                other => panic!("not a gauge: {other:?}"),
+            })
+            .collect();
+        // The buckets share one metric; the sum has its own.
+        assert_eq!(points.iter().sum::<usize>(), parts.len());
+        assert_eq!(metrics.len(), 2);
+    }
+
+    #[test]
+    fn points_of_one_name_share_a_metric() {
+        let point = |dc: &str| Metric {
+            path: "cpu".into(),
+            tags: [("dc".to_owned(), dc.to_owned())].into(),
+            value: 1.0,
+            kind: Kind::Gauge,
+            ..Metric::default()
+        };
+        let counter = Metric {
+            kind: Kind::Counter,
+            ..point("x")
+        };
+        let metrics = [point("a"), point("b"), counter];
+        let out = to_request(&metrics);
+        let metrics = &out.resource_metrics[0].scope_metrics[0].metrics;
+        let shapes: Vec<_> = metrics
+            .iter()
+            .map(|m| match &m.data {
+                Some(Data::Gauge(g)) => ("gauge", g.data_points.len()),
+                Some(Data::Sum(s)) => ("sum", s.data_points.len()),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(shapes, [("gauge", 2), ("sum", 1)]);
     }
 
     #[test]

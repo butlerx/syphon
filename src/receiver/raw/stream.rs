@@ -91,7 +91,9 @@ impl Flow {
     /// earliest held segment.
     fn hold(&mut self, seq: u32, payload: &[u8], emit: &mut impl FnMut(&str)) {
         self.pending_bytes += payload.len();
-        self.pending.insert(seq, payload.to_vec());
+        if let Some(replaced) = self.pending.insert(seq, payload.to_vec()) {
+            self.pending_bytes -= replaced.len();
+        }
         if self.pending_bytes > MAX_PENDING {
             let first = self.earliest();
             self.line.clear();
@@ -101,13 +103,14 @@ impl Flow {
         }
     }
 
-    /// The held segment nearest `next`, in sequence order (which wraps).
+    /// The held segment nearest `next`, in sequence order (which wraps): the
+    /// first at or after `next`, else the first after wrapping past zero.
     fn earliest(&self) -> u32 {
         self.pending
-            .keys()
-            .copied()
-            .min_by_key(|seq| seq.wrapping_sub(self.next))
-            .unwrap_or(self.next)
+            .range(self.next..)
+            .next()
+            .or_else(|| self.pending.range(..self.next).next())
+            .map_or(self.next, |(seq, _)| *seq)
     }
 
     /// Take held segments that are now in order.
@@ -349,6 +352,27 @@ mod tests {
             ]),
             ["a 1 1"]
         );
+    }
+
+    #[test]
+    fn many_tiny_early_segments_drain_in_order() {
+        // Byte 1 arrives last; 20,000 one-byte segments wait for it.
+        let text: Vec<u8> = b"x".repeat(20_000).into_iter().chain(*b"\n").collect();
+        let mut segments = vec![syn(0)];
+        segments.extend((1..text.len()).map(|i| {
+            let seq = u32::try_from(i + 1).expect("small");
+            segment(seq, &text[i..=i])
+        }));
+        segments.push(segment(1, &text[..1]));
+        assert_eq!(lines(&segments), ["x".repeat(20_000)]);
+    }
+
+    #[test]
+    fn a_resent_early_segment_is_counted_once() {
+        let mut flow = Flow::new(0, true, Instant::now());
+        flow.segment(10, b"abc", &mut |_| {});
+        flow.segment(10, b"abc", &mut |_| {});
+        assert_eq!(flow.pending_bytes, 3);
     }
 
     #[test]

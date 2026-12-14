@@ -10,57 +10,55 @@ mod statsd;
 mod tcp;
 mod udp;
 
-use std::sync::Arc;
-
 use raw::Protocol;
 
-use tokio::{sync::broadcast, task::JoinSet};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     Error,
+    channel::Channel,
     config::{Config, ListenMode},
     metric::Metric,
     telemetry::{self, Telemetry},
 };
 
-/// The channel every receiver sends on and every uploader subscribes to.
-pub(crate) type Sender = broadcast::Sender<Arc<Metric>>;
-
 /// What a receiver needs to publish metrics and count them.
 #[derive(Clone)]
 pub(crate) struct Publisher {
-    sender: Sender,
+    channel: Channel,
     received: metrics::Counter,
 }
 
 impl Publisher {
-    fn new(sender: &Sender, telemetry: &Telemetry, receiver: &'static str) -> Self {
+    fn new(channel: &Channel, telemetry: &Telemetry, receiver: &'static str) -> Self {
         Self {
-            sender: sender.clone(),
+            channel: channel.clone(),
             received: telemetry.counter(telemetry::RECEIVED, &[("otel.component.type", receiver)]),
         }
     }
 
-    /// Broadcast metrics. With no uploader subscribed there's no one to send
-    /// to, so the send error is ignored.
-    fn publish(&self, metrics: impl IntoIterator<Item = Metric>) {
-        metrics.into_iter().for_each(|metric| {
-            self.received.increment(1);
-            let _ = self.sender.send(Arc::new(metric));
-        });
+    /// Broadcast metrics, waiting while the uploaders catch up.
+    async fn publish<I>(&self, metrics: I)
+    where
+        I: IntoIterator<Item = Metric>,
+        I::IntoIter: Send,
+    {
+        let sent = self.channel.send(metrics).await;
+        self.received.increment(sent as u64);
     }
 
     /// Parse graphite plaintext and broadcast every metric in it.
-    fn publish_graphite(&self, text: &str) {
-        self.publish(crate::format::graphite::parse(text, crate::metric::now()));
+    async fn publish_graphite(&self, text: &str) {
+        self.publish(crate::format::graphite::parse(text, crate::metric::now()))
+            .await;
     }
 }
 
 /// Start every enabled receiver. Each runs until `shutdown` is cancelled or it fails.
 pub(crate) fn spawn(
     config: &Config,
-    sender: &Sender,
+    sender: &Channel,
     telemetry: &Telemetry,
     shutdown: &CancellationToken,
 ) -> JoinSet<Result<(), Error>> {
@@ -151,11 +149,37 @@ pub(crate) fn spawn(
 }
 
 /// A receiver's error, with its name and address attached.
-fn receiver_error(receiver: &'static str, address: &str) -> impl FnOnce(std::io::Error) -> Error {
+fn receiver_error(receiver: &'static str, address: &str) -> impl Fn(std::io::Error) -> Error {
     let address = address.to_owned();
     move |source| Error::Receiver {
         receiver,
-        address,
+        address: address.clone(),
         source,
     }
+}
+
+/// The kernel receive buffer asked for on UDP sockets, so a burst waits there
+/// rather than being dropped. The kernel caps it (`net.core.rmem_max` on Linux).
+const UDP_RECEIVE_BUFFER: usize = 8 * 1024 * 1024;
+
+/// Bind a UDP socket with a large receive buffer.
+async fn bind_udp(listen: &str) -> std::io::Result<tokio::net::UdpSocket> {
+    let address = tokio::net::lookup_host(listen)
+        .await?
+        .next()
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "address resolved to nothing")
+        })?;
+    let socket = socket2::Socket::new(
+        socket2::Domain::for_address(address),
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
+    // Best effort: a smaller buffer still works.
+    if let Err(err) = socket.set_recv_buffer_size(UDP_RECEIVE_BUFFER) {
+        tracing::debug!(%listen, error = %err, "could not enlarge the receive buffer");
+    }
+    socket.set_nonblocking(true)?;
+    socket.bind(&address.into())?;
+    tokio::net::UdpSocket::from_std(socket.into())
 }

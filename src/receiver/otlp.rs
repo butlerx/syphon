@@ -53,7 +53,8 @@ impl MetricsService for Grpc {
         request: tonic::Request<ExportMetricsServiceRequest>,
     ) -> Result<tonic::Response<ExportMetricsServiceResponse>, tonic::Status> {
         self.0
-            .publish(otlp::from_request(request.into_inner(), metric::now()));
+            .publish(otlp::from_request(request.into_inner(), metric::now()))
+            .await;
         Ok(tonic::Response::new(ExportMetricsServiceResponse::default()))
     }
 }
@@ -89,7 +90,9 @@ async fn export(
     }
     // RequestDecompressionLayer has already decoded gzip and deflate bodies.
     let request = ExportMetricsServiceRequest::decode(body)?;
-    publisher.publish(otlp::from_request(request, metric::now()));
+    publisher
+        .publish(otlp::from_request(request, metric::now()))
+        .await;
     Ok((
         [(header::CONTENT_TYPE, PROTOBUF)],
         ExportMetricsServiceResponse::default().encode_to_vec(),

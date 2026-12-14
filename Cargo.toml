@@ -36,6 +36,7 @@ regex               = "1"
 reqwest             = { version = "0.13", default-features = false }
 serde               = { version = "1", features = ["derive"] }
 snap                = "1"
+socket2             = { version = "0.6", features = ["all"] }
 thiserror           = "2"
 tokio               = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-stream        = { version = "0.1", default-features = false, features = ["net"] }
@@ -55,9 +56,6 @@ tempfile   = "3"
 tokio      = { version = "1", features = ["test-util"] }
 tokio-util = "0.7"
 toml       = "1"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-socket2 = { version = "0.6", features = ["all"] }
 
 # Matches wetty's server crate.
 [lints.clippy]

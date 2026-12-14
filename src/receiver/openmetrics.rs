@@ -49,6 +49,7 @@ async fn push(
     } else {
         Format::Prometheus
     };
-    publisher.publish(openmetrics::parse(&body, format, metric::now())?);
+    let metrics = openmetrics::parse(&body, format, metric::now())?;
+    publisher.publish(metrics).await;
     Ok(StatusCode::NO_CONTENT)
 }

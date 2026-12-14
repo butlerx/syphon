@@ -4,6 +4,7 @@
 //! Receivers parse traffic into metrics and broadcast them. Every uploader gets
 //! every metric, keeps those matching its pattern and sends them on.
 
+mod channel;
 mod config;
 mod error;
 mod format;
@@ -15,14 +16,11 @@ mod uploader;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::{sync::broadcast, task::JoinSet};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 pub use config::{Config, DEFAULT_CONFIG};
 pub use error::Error;
-
-/// Metrics a slow uploader can fall behind before it starts dropping them.
-const CHANNEL_CAPACITY: usize = 64 * 1024;
 
 /// Run until `shutdown` is cancelled, then let uploaders send what's queued.
 ///
@@ -40,22 +38,15 @@ pub async fn run(config: Config, shutdown: CancellationToken) -> Result<(), Erro
         tracing::warn!("no uploaders enabled: received metrics go nowhere");
     }
 
-    let (sender, _) = broadcast::channel(CHANNEL_CAPACITY);
     let mut uploader_tasks = JoinSet::new();
-    for uploader in uploaders {
-        uploader.spawn(&sender, &mut uploader_tasks);
-    }
+    let sender = uploader::spawn(uploaders, &mut uploader_tasks);
 
     // Syphon's own metrics go to their own uploaders if any are set, else
     // through the pipeline like any other metric.
     let telemetry_sender = if metric_uploaders.is_empty() {
         sender.clone()
     } else {
-        let (own, _) = broadcast::channel(CHANNEL_CAPACITY);
-        for uploader in metric_uploaders {
-            uploader.spawn(&own, &mut uploader_tasks);
-        }
-        own
+        uploader::spawn(metric_uploaders, &mut uploader_tasks)
     };
     let telemetry_task = tokio::spawn(report_telemetry(
         Arc::clone(&telemetry),
@@ -111,7 +102,7 @@ async fn supervise(
 async fn report_telemetry(
     telemetry: Arc<telemetry::Telemetry>,
     interval: Duration,
-    sender: receiver::Sender,
+    sender: channel::Channel,
     shutdown: CancellationToken,
 ) {
     let mut ticker = tokio::time::interval(interval);
@@ -121,9 +112,7 @@ async fn report_telemetry(
             () = shutdown.cancelled() => true,
             _ = ticker.tick() => false,
         };
-        telemetry.report(metric::now()).into_iter().for_each(|m| {
-            let _ = sender.send(Arc::new(m));
-        });
+        sender.send(telemetry.report(metric::now())).await;
         if stop {
             return;
         }

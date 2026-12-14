@@ -69,7 +69,9 @@ path    = "metrics.txt"
 
 [uploader]
 # Metrics each uploader holds while its destination is slow or down, retrying.
-# When full, the oldest are dropped and counted.
+# Past half full, receivers wait for an uploader whose sends are succeeding.
+# One that is failing or stuck isn't waited for: when full, it drops the oldest
+# and counts them.
 buffer = 100000
 
 [[uploader.file]]

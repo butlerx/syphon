@@ -1,4 +1,4 @@
-use std::{net::TcpListener as StdTcpListener, time::Duration};
+use std::{fmt::Write, net::TcpListener as StdTcpListener, time::Duration};
 
 use syphon::Error;
 use tokio::{
@@ -210,4 +210,46 @@ async fn an_invalid_pattern_stops_syphon() {
         .await
         .expect_err("pattern fails");
     assert!(matches!(err, Error::Pattern { .. }), "{err}");
+}
+
+/// A file far larger than the channel and the uploader buffer goes through
+/// whole: the file receiver waits for the uploader instead of outrunning it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_file_is_forwarded_without_drops() {
+    const LINES: usize = 200_000;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let input = dir.path().join("in.txt");
+    let out = dir.path().join("out.txt");
+    let text = (0..LINES).fold(String::new(), |mut text, i| {
+        writeln!(text, "m.{i} {i} 1").expect("writing to a String never fails");
+        text
+    });
+    std::fs::write(&input, text).expect("write input");
+    let config = config(&format!(
+        r#"
+        [metric]
+        interval = "1h"
+        [tcp]
+        enabled = false
+        [udp]
+        enabled = false
+        [file]
+        enabled = true
+        path = "{input}"
+        [[uploader.file]]
+        path = "{out}"
+        pattern = "^m\\."
+        "#,
+        input = input.display(),
+        out = out.display(),
+    ));
+    let shutdown = CancellationToken::new();
+    let running = tokio::spawn(syphon::run(config, shutdown.clone()));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while read(&out).lines().count() < LINES && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    shutdown.cancel();
+    running.await.expect("run task").expect("run succeeds");
+    assert_eq!(read(&out).lines().count(), LINES);
 }

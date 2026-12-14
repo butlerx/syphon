@@ -36,6 +36,6 @@ pub(super) async fn serve(
 
 async fn write(State(publisher): State<Publisher>, body: Bytes) -> Result<StatusCode, Rejection> {
     let request = prometheus::decode(&body, crate::http::BODY_LIMIT)?;
-    publisher.publish(prometheus::metrics(request));
+    publisher.publish(prometheus::metrics(request)).await;
     Ok(StatusCode::NO_CONTENT)
 }

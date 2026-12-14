@@ -1,9 +1,8 @@
 //! Graphite plaintext over UDP. A datagram can hold several lines.
 
-use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 
-use super::{Publisher, receiver_error};
+use super::{Publisher, bind_udp, receiver_error};
 use crate::Error;
 
 /// The largest UDP payload.
@@ -14,7 +13,7 @@ pub(super) async fn serve(
     publisher: Publisher,
     shutdown: CancellationToken,
 ) -> Result<(), Error> {
-    let socket = UdpSocket::bind(&listen)
+    let socket = bind_udp(&listen)
         .await
         .map_err(receiver_error("udp", &listen))?;
     tracing::info!(receiver = "udp", %listen, "receiver listening");
@@ -25,7 +24,11 @@ pub(super) async fn serve(
             received = socket.recv_from(&mut buf) => received,
         };
         match received {
-            Ok((len, _)) => publisher.publish_graphite(&String::from_utf8_lossy(&buf[..len])),
+            Ok((len, _)) => {
+                publisher
+                    .publish_graphite(&String::from_utf8_lossy(&buf[..len]))
+                    .await;
+            }
             // Errors such as ICMP port unreachable belong to one packet, not the socket.
             Err(err) => tracing::warn!(receiver = "udp", %listen, error = %err, "receive failed"),
         }

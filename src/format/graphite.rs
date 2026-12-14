@@ -7,24 +7,46 @@ use crate::metric::Metric;
 
 /// The series name with its tags, as graphite and carbon-clickhouse expect:
 /// `path;key=value;key=value`. Tags are stored as they arrived, so anything
-/// graphite's syntax can't hold is percent-encoded here: see [`escape`].
+/// graphite's syntax can't hold is percent-encoded here: see [`escape_into`].
 pub(crate) fn series(metric: &Metric) -> String {
-    metric
-        .tags
-        .iter()
-        .fold(escape(&metric.path, Part::Path), |series, (key, value)| {
-            series + ";" + &escape(key, Part::TagName) + "=" + &escape(value, Part::TagValue)
-        })
+    let mut out = String::with_capacity(metric.path.len() + 32 * metric.tags.len());
+    write_series(&mut out, metric);
+    out
+}
+
+fn write_series(out: &mut String, metric: &Metric) {
+    escape_into(out, &metric.path, Part::Path);
+    for (key, value) in &metric.tags {
+        out.push(';');
+        escape_into(out, key, Part::TagName);
+        out.push('=');
+        escape_into(out, value, Part::TagValue);
+    }
 }
 
 /// One graphite plaintext line, newline included: `path;key=value value timestamp`.
+#[cfg(test)]
 pub(crate) fn line(metric: &Metric) -> String {
-    format!("{} {} {}\n", series(metric), metric.value, metric.timestamp)
+    let mut out = String::new();
+    write_line(&mut out, metric);
+    out
+}
+
+/// Append one graphite plaintext line to `out`, newline included:
+/// `path;key=value value timestamp`.
+pub(crate) fn write_line(out: &mut String, metric: &Metric) {
+    write_series(out, metric);
+    writeln!(out, " {} {}", metric.value, metric.timestamp)
+        .expect("writing to a String never fails");
 }
 
 /// Graphite plaintext for a batch: one line per metric.
 pub(crate) fn lines(batch: &[Arc<Metric>]) -> String {
-    batch.iter().map(|m| line(m)).collect()
+    let mut out = String::with_capacity(batch.len() * 64);
+    for metric in batch {
+        write_line(&mut out, metric);
+    }
+    out
 }
 
 /// Parse graphite plaintext: one metric per line, `<path>[;tag=value...] <value> [<timestamp>]`.
@@ -77,25 +99,37 @@ pub(crate) enum Part {
     TagValue,
 }
 
-/// Percent-encode only what graphite's syntax forbids, so valid graphite passes
-/// through unchanged: whitespace and `;` anywhere, `!`, `^` and `=` in a tag
-/// name, and `~` at the start of a tag value.
+#[cfg(test)]
 pub(crate) fn escape(text: &str, part: Part) -> String {
-    text.char_indices()
-        .fold(String::with_capacity(text.len()), |mut out, (i, c)| {
-            let forbidden = c.is_whitespace()
-                || c == ';'
-                || matches!((part, c), (Part::TagName, '!' | '^' | '='))
-                || matches!((part, c, i), (Part::TagValue, '~', 0));
-            if forbidden {
-                for b in c.encode_utf8(&mut [0; 4]).bytes() {
-                    write!(out, "%{b:02X}").expect("writing to a String never fails");
-                }
-            } else {
-                out.push(c);
+    let mut out = String::with_capacity(text.len());
+    escape_into(&mut out, text, part);
+    out
+}
+
+/// Append `text` to `out`, percent-encoding only what graphite's syntax
+/// forbids, so valid graphite passes through unchanged: whitespace and `;`
+/// anywhere, `!`, `^` and `=` in a tag name, and `~` at the start of a tag
+/// value. Text with nothing to encode, the usual case, is copied as it is.
+fn escape_into(out: &mut String, text: &str, part: Part) {
+    let forbidden = |i: usize, c: char| {
+        c.is_whitespace()
+            || c == ';'
+            || matches!((part, c), (Part::TagName, '!' | '^' | '='))
+            || matches!((part, c, i), (Part::TagValue, '~', 0))
+    };
+    if !text.char_indices().any(|(i, c)| forbidden(i, c)) {
+        out.push_str(text);
+        return;
+    }
+    for (i, c) in text.char_indices() {
+        if forbidden(i, c) {
+            for b in c.encode_utf8(&mut [0; 4]).bytes() {
+                write!(out, "%{b:02X}").expect("writing to a String never fails");
             }
-            out
-        })
+        } else {
+            out.push(c);
+        }
+    }
 }
 
 #[cfg(test)]

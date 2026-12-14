@@ -84,7 +84,8 @@ mod linux {
         let mut buf = vec![0; MAX_PACKET];
         let mut streams = stream::Streams::default();
         let mut expiry = tokio::time::interval(stream::IDLE);
-        let mut publish = |line: &str| publisher.publish_graphite(line);
+        // Lines a segment finishes, sent together once it's taken.
+        let mut lines = String::new();
         loop {
             let received = tokio::select! {
                 () = shutdown.cancelled() => return Ok(()),
@@ -106,12 +107,21 @@ mod linux {
             match protocol {
                 Protocol::Udp => {
                     if let Some(payload) = udp_payload(packet, target) {
-                        publish(&String::from_utf8_lossy(payload));
+                        publisher
+                            .publish_graphite(&String::from_utf8_lossy(payload))
+                            .await;
                     }
                 }
                 Protocol::Tcp => {
                     if let Some(segment) = tcp_segment(packet, target) {
-                        streams.segment(&segment, Instant::now(), &mut publish);
+                        streams.segment(&segment, Instant::now(), &mut |line| {
+                            lines.push_str(line);
+                            lines.push('\n');
+                        });
+                    }
+                    if !lines.is_empty() {
+                        publisher.publish_graphite(&lines).await;
+                        lines.clear();
                     }
                 }
             }

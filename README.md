@@ -204,9 +204,19 @@ sudo setcap cap_net_raw+ep "$(command -v syphon)"
 
 An uploader gives each send 10 seconds. A failed send is retried twice, after
 200ms and then 400ms, before the batch is dropped. Meanwhile new metrics queue,
-up to `[uploader] buffer` (100,000) per uploader; past that the oldest are
-dropped. Drops and failures show up in the
-[internal metrics](#internal-metrics).
+up to `[uploader] buffer` (100,000) per uploader.
+
+Once an uploader's queue is half full, receivers wait for it, as long as its
+sends are succeeding: a large file or a burst of pushes is slowed to the
+destination's pace, not dropped. HTTP pushes get their response later, TCP
+senders see the connection slow down, and UDP datagrams wait in the kernel's
+receive buffer (syphon asks for 8 MiB, capped by `net.core.rmem_max`). An
+uploader whose last send failed, or whose send has run longer than a second,
+isn't waited for. Its queue fills and then drops the oldest. Drops and failures
+show up in the [internal metrics](#internal-metrics).
+
+The TCP receiver closes connections idle for 10 minutes, and takes at most
+10,000 at once.
 
 ### Environment variables
 
@@ -304,7 +314,8 @@ Resource and data point attributes become tags. The OTLP uploader sends from a
 ### StatsD
 
 Each interval, counters report their sum (scaled by the sample rate), gauges
-their last value (and keep it), sets their distinct count, and timers,
+their last value (and keep it, until not set for 5 minutes), sets their distinct
+count, and timers,
 histograms and distributions `.count`, `.sum`, `.mean`, `.lower`, `.upper`,
 `.median` and `.p<N>` for each configured percentile. DogStatsD `#tags` become
 tags.

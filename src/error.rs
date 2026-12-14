@@ -11,13 +11,13 @@ pub enum Error {
         /// Why it couldn't be read.
         source: io::Error,
     },
-    /// The config file isn't valid.
-    #[error("parsing config {path}: {source}")]
+    /// The config file, with `SYPHON_` environment variables applied, isn't valid.
+    #[error("parsing config {path} and SYPHON_ variables: {source}")]
     ParseConfig {
         /// The config file.
         path: PathBuf,
         /// What's wrong with it.
-        source: Box<toml::de::Error>,
+        source: Box<config::ConfigError>,
     },
     /// An uploader's `pattern` isn't a valid regex.
     #[error("invalid pattern {pattern:?}: {source}")]

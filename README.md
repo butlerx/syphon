@@ -99,6 +99,20 @@ port    = 2005
 pattern = "^app\\."         # regex on the metric path
 ```
 
+### Environment variables
+
+`SYPHON_` variables override single values from the config file. Join the key
+path with `__`, and write dashes as underscores:
+
+```sh
+SYPHON_UDP__LISTEN=0.0.0.0:2003
+SYPHON_SHUTDOWN_TIMEOUT=10s
+SYPHON_OTLP__GRPC_LISTEN=0.0.0.0:4317
+```
+
+An unknown `SYPHON_` key or an invalid value stops syphon at start-up.
+Uploaders are lists, so they can only be set in the file.
+
 ### Prometheus
 
 Point Prometheus's `remote_write` at the receiver. `__name__` becomes the

@@ -290,7 +290,7 @@ mod tests {
     }
 
     fn lines(metrics: &[Metric]) -> Vec<String> {
-        let mut lines: Vec<_> = metrics.iter().map(ToString::to_string).collect();
+        let mut lines: Vec<_> = metrics.iter().map(crate::format::graphite::line).collect();
         lines.sort();
         lines
     }

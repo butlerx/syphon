@@ -134,7 +134,10 @@ mod tests {
             .collect::<Vec<_>>()
             .try_into()
             .expect("one usable sample");
-        assert_eq!(m.to_string(), "up;job=node;path=%2Fa%20b 1 1700000000\n");
+        assert_eq!(
+            crate::format::graphite::line(&m),
+            "up;job=node;path=%2Fa%20b 1 1700000000\n"
+        );
     }
 
     #[test]

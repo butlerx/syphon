@@ -247,7 +247,7 @@ mod tests {
         let mut out: Vec<_> = aggregate
             .flush(&[90.0, 99.9], 7)
             .iter()
-            .map(ToString::to_string)
+            .map(crate::format::graphite::line)
             .collect();
         out.sort();
         out
@@ -331,7 +331,7 @@ mod tests {
         let second: Vec<_> = aggregate
             .flush(&[], 2)
             .iter()
-            .map(ToString::to_string)
+            .map(crate::format::graphite::line)
             .collect();
         assert_eq!(second, ["g 3 2\n"]);
     }

@@ -1,11 +1,7 @@
 //! Graphite plaintext: `<path>[;tag=value...] <value> [<timestamp>]`, one metric
 //! per line. Also the series names carbon-clickhouse and the exporter key on.
 
-use std::{
-    collections::BTreeMap,
-    fmt::{self, Write},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, fmt::Write, sync::Arc};
 
 use crate::metric::Metric;
 
@@ -20,19 +16,14 @@ pub(crate) fn series(metric: &Metric) -> String {
         })
 }
 
-/// Write `metric` as one graphite plaintext line, newline included.
-pub(crate) fn write_line(out: &mut impl Write, metric: &Metric) -> fmt::Result {
-    out.write_str(&metric.path)?;
-    metric
-        .tags
-        .iter()
-        .try_for_each(|(key, value)| write!(out, ";{key}={value}"))?;
-    writeln!(out, " {} {}", metric.value, metric.timestamp)
+/// One graphite plaintext line, newline included: `path;key=value value timestamp`.
+pub(crate) fn line(metric: &Metric) -> String {
+    format!("{} {} {}\n", series(metric), metric.value, metric.timestamp)
 }
 
 /// Graphite plaintext for a batch: one line per metric.
 pub(crate) fn lines(batch: &[Arc<Metric>]) -> String {
-    batch.iter().map(ToString::to_string).collect()
+    batch.iter().map(|m| line(m)).collect()
 }
 
 /// Parse graphite plaintext: one metric per line, `<path>[;tag=value...] <value> [<timestamp>]`.
@@ -128,7 +119,7 @@ mod tests {
             m.tags.iter().collect::<Vec<_>>(),
             [(&"dc".into(), &"x".into()), (&"host".into(), &"a".into())]
         );
-        assert_eq!(m.to_string(), "cpu;dc=x;host=a 3 1\n");
+        assert_eq!(line(&m), "cpu;dc=x;host=a 3 1\n");
         assert_eq!(series(&m), "cpu;dc=x;host=a");
     }
 
@@ -144,16 +135,16 @@ mod tests {
     }
 
     #[test]
-    fn display_round_trips() {
+    fn line_round_trips() {
         let line = "a.b;k=v 0.25 42\n";
         let [m] = parse(line).try_into().expect("one metric");
-        assert_eq!(m.to_string(), line);
+        assert_eq!(super::line(&m), line);
     }
 
     #[test]
     fn whole_numbers_print_without_decimals() {
         let [m] = parse("a 10.0 1").try_into().expect("one metric");
-        assert_eq!(m.to_string(), "a 10 1\n");
+        assert_eq!(line(&m), "a 10 1\n");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::{io, sync::Arc};
 use tokio::net::UdpSocket;
 
 use super::Sink;
-use crate::metric::Metric;
+use crate::{format::graphite, metric::Metric};
 
 /// Datagrams are kept under a 1500-byte Ethernet MTU minus IP and UDP headers,
 /// so they aren't fragmented. A single longer line is sent on its own.
@@ -61,7 +61,7 @@ impl Sink for Udp {
 fn pack(batch: &[Arc<Metric>]) -> Vec<String> {
     batch
         .iter()
-        .map(ToString::to_string)
+        .map(|m| graphite::line(m))
         .fold(Vec::new(), |mut datagrams: Vec<String>, line| {
             match datagrams.last_mut() {
                 Some(last) if last.len() + line.len() <= MAX_DATAGRAM => last.push_str(&line),

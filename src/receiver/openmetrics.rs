@@ -200,7 +200,7 @@ mod tests {
         let mut lines: Vec<_> = parse(text, format, NOW)
             .expect("parses")
             .iter()
-            .map(ToString::to_string)
+            .map(crate::format::graphite::line)
             .collect();
         lines.sort();
         lines

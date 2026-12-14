@@ -211,63 +211,31 @@ pub struct FileUploader {
     pub pattern: String,
 }
 
-/// Durations as Go-style strings (`1m0s`, `30s`), the format the Go version used.
+/// Durations as friendly strings (`1m30s`, `30s`, `250ms`), which also accepts
+/// the Go-style format syphon-go used. Formatted compactly, e.g. `1m 30s`.
 mod duration {
     use super::{Deserialize, Deserializer, Duration, Serializer};
-
-    /// Units longest first, so formatting picks the largest that fits.
-    const UNITS: [(&str, u64); 4] = [("h", 3_600_000), ("m", 60_000), ("s", 1_000), ("ms", 1)];
+    use jiff::SignedDuration;
 
     pub(super) fn serialize<S: Serializer>(value: &Duration, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&format(*value))
+        let friendly = SignedDuration::try_from(*value).map_err(serde::ser::Error::custom)?;
+        s.collect_str(&format_args!("{friendly:#}"))
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
         let text = String::deserialize(d)?;
         parse(&text).ok_or_else(|| {
             serde::de::Error::custom(format!(
-                "invalid duration {text:?}: use units h, m, s or ms, e.g. \"1m30s\""
+                "invalid duration {text:?}: use a positive duration such as \"1m30s\" or \"500ms\""
             ))
         })
     }
 
-    /// `1h2m3s`, `90s`, `500ms`: numbers each followed by a unit, summed.
+    /// A non-negative duration in jiff's friendly format.
     pub(super) fn parse(text: &str) -> Option<Duration> {
-        let mut rest = text.trim();
-        if rest.is_empty() {
-            return None;
-        }
-        let mut millis: u64 = 0;
-        while !rest.is_empty() {
-            let digits = rest.find(|c: char| !c.is_ascii_digit())?;
-            let (number, tail) = rest.split_at(digits);
-            let unit_len = tail
-                .find(|c: char| c.is_ascii_digit())
-                .unwrap_or(tail.len());
-            let (unit, tail) = tail.split_at(unit_len);
-            let &(_, scale) = UNITS.iter().find(|(name, _)| *name == unit)?;
-            millis = millis.checked_add(number.parse::<u64>().ok()?.checked_mul(scale)?)?;
-            rest = tail;
-        }
-        Some(Duration::from_millis(millis))
-    }
-
-    /// The inverse of `parse`: `90s` becomes `1m30s`. Zero is `0s`.
-    pub(super) fn format(value: Duration) -> String {
-        let millis = u64::try_from(value.as_millis()).unwrap_or(u64::MAX);
-        if millis == 0 {
-            return "0s".into();
-        }
-        UNITS
-            .iter()
-            .fold(
-                (String::new(), millis),
-                |(out, left), (unit, scale)| match left / scale {
-                    0 => (out, left),
-                    count => (out + &count.to_string() + unit, left % scale),
-                },
-            )
-            .0
+        text.parse::<SignedDuration>()
+            .ok()
+            .and_then(|d| Duration::try_from(d).ok())
     }
 }
 
@@ -292,18 +260,33 @@ mod tests {
     }
 
     #[test]
-    fn durations_round_trip() {
-        for (text, secs) in [("1h", 3600), ("1m30s", 90), ("1m0s", 60), ("45s", 45)] {
-            let parsed = duration::parse(text).expect("valid duration");
-            assert_eq!(parsed, Duration::from_secs(secs), "{text}");
+    fn durations_parse() {
+        for (text, millis) in [
+            ("1h", 3_600_000),
+            ("1m30s", 90_000),
+            ("1m0s", 60_000),
+            ("45s", 45_000),
+            ("250ms", 250),
+            ("1.5s", 1_500),
+        ] {
+            assert_eq!(
+                duration::parse(text),
+                Some(Duration::from_millis(millis)),
+                "{text}"
+            );
         }
-        assert_eq!(duration::parse("250ms"), Some(Duration::from_millis(250)));
-        assert_eq!(duration::format(Duration::from_secs(5400)), "1h30m");
-        assert_eq!(duration::format(Duration::from_millis(1500)), "1s500ms");
-        assert_eq!(duration::format(Duration::ZERO), "0s");
-        for bad in ["", "10", "s", "1x", "1.5s", "-1s"] {
+        for bad in ["", "10", "s", "1x", "-1s"] {
             assert_eq!(duration::parse(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn durations_serialize_compactly() {
+        let config = Config::default();
+        let text = toml::to_string(&config).expect("config serializes");
+        assert!(text.contains("interval = \"1m\""), "{text}");
+        let back: Config = toml::from_str(&text).expect("round trips");
+        assert_eq!(back.metric.interval, config.metric.interval);
     }
 
     #[test]

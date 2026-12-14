@@ -21,8 +21,11 @@ so one stream can fan out to several backends.
 | StatsD and DogStatsD over UDP, aggregated per interval | StatsD over UDP, with DogStatsD tags |
 | A file, read once at start-up | Append to a file |
 
-It also reports its own counters (metrics received, sent, dropped and failed, per
-receiver and uploader) as graphite metrics.
+An uploader gives each send 10 seconds. A failed send is retried twice, after
+200ms and then 400ms, before the batch is dropped.
+
+It also reports its own counters (metrics received, sent, dropped and failed, and
+retries, per receiver and uploader) as graphite metrics.
 
 ## Install
 

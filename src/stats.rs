@@ -26,7 +26,7 @@ impl Counter {
     }
 
     /// The count since the last report, resetting it to zero.
-    fn take(&self) -> u64 {
+    pub(crate) fn take(&self) -> u64 {
         self.0.swap(0, Ordering::Relaxed)
     }
 }

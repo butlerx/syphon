@@ -21,7 +21,6 @@ impl Push {
     pub(crate) fn new(url: String, format: Format, timestamps: Timestamps) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(super::CONNECT_TIMEOUT)
-            .timeout(super::REQUEST_TIMEOUT)
             .build()
             .expect("a client without TLS has nothing to fail on");
         Self {

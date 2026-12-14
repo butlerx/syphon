@@ -1,43 +1,104 @@
-use super::graphite;
-use crate::parser::Metric;
-use kv_log_macro as log;
-use regex::Regex;
-use std::{
-    error::Error,
-    net::{SocketAddr, ToSocketAddrs},
-};
-use tokio::{net::UdpSocket, sync::broadcast::Receiver};
+//! Graphite plaintext over UDP, packed into datagrams that fit a typical MTU.
 
-pub async fn uploader(
-    host: String,
-    port: i64,
-    pattern: String,
-    mut rx: Receiver<Metric>,
-) -> Result<(), Box<dyn Error>> {
-    let remote_addr_str = format!("{}:{}", host, port);
-    let remote_addr: SocketAddr = remote_addr_str.to_socket_addrs().unwrap().next().unwrap();
-    let local_addr_str = if remote_addr.is_ipv4() {
-        "0.0.0.0:0"
-    } else {
-        "[::]:0"
-    };
-    let local_addr: SocketAddr = local_addr_str.parse()?;
+use std::{io, sync::Arc};
 
-    let re = Regex::new(&pattern).unwrap();
-    let mut socket = UdpSocket::bind(local_addr).await?;
-    socket.connect(&remote_addr).await?;
-    log::info!(
-        "conected to remote endpoint",
-        {proto: "udp", remote_addr: remote_addr_str, addr: local_addr_str, patter: pattern}
-    );
-    loop {
-        let res = rx.recv().await.unwrap();
-        if re.is_match(res.path()) {
-            socket.send(&graphite::format(res).into_bytes()).await?;
-            log::debug!(
-                "message sent",
-                {proto: "udp", remote_addr: remote_addr_str, addr: local_addr_str, patter: pattern}
-            );
+use tokio::net::UdpSocket;
+
+use super::Sink;
+use crate::metric::Metric;
+
+/// Datagrams are kept under a 1500-byte Ethernet MTU minus IP and UDP headers,
+/// so they aren't fragmented. A single longer line is sent on its own.
+const MAX_DATAGRAM: usize = 1432;
+
+pub(crate) struct Udp {
+    address: String,
+    socket: Option<UdpSocket>,
+}
+
+impl Udp {
+    pub(crate) fn new(address: String) -> Self {
+        Self {
+            address,
+            socket: None,
         }
+    }
+
+    async fn connect(&self) -> io::Result<UdpSocket> {
+        let remote = tokio::net::lookup_host(&self.address)
+            .await?
+            .next()
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "address resolved to nothing")
+            })?;
+        let local = if remote.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let socket = UdpSocket::bind(local).await?;
+        socket.connect(remote).await?;
+        log::info!("sending udp to {}", self.address);
+        Ok(socket)
+    }
+}
+
+impl Sink for Udp {
+    async fn send(&mut self, batch: &[Arc<Metric>]) -> io::Result<()> {
+        let socket = match self.socket.take() {
+            Some(socket) => socket,
+            None => self.connect().await?,
+        };
+        for datagram in pack(batch) {
+            socket.send(datagram.as_bytes()).await?;
+        }
+        self.socket = Some(socket);
+        Ok(())
+    }
+}
+
+/// Graphite lines grouped into datagrams of at most `MAX_DATAGRAM` bytes.
+fn pack(batch: &[Arc<Metric>]) -> Vec<String> {
+    batch
+        .iter()
+        .map(ToString::to_string)
+        .fold(Vec::new(), |mut datagrams: Vec<String>, line| {
+            match datagrams.last_mut() {
+                Some(last) if last.len() + line.len() <= MAX_DATAGRAM => last.push_str(&line),
+                _ => datagrams.push(line),
+            }
+            datagrams
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn metric(path: &str) -> Arc<Metric> {
+        Arc::new(Metric {
+            path: path.into(),
+            tags: BTreeMap::new(),
+            value: 1.0,
+            timestamp: 1,
+        })
+    }
+
+    #[test]
+    fn packs_lines_under_the_limit() {
+        let batch: Vec<_> = (0..200)
+            .map(|i| metric(&format!("some.metric.{i:03}")))
+            .collect();
+        let datagrams = pack(&batch);
+        assert!(datagrams.len() > 1);
+        assert!(datagrams.iter().all(|d| d.len() <= MAX_DATAGRAM));
+        assert_eq!(datagrams.concat().lines().count(), 200);
+    }
+
+    #[test]
+    fn oversized_line_goes_alone() {
+        let batch = [metric("a"), metric(&"x".repeat(MAX_DATAGRAM)), metric("b")];
+        assert_eq!(pack(&batch).len(), 3);
     }
 }

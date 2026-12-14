@@ -1,32 +1,13 @@
-use crate::parser::{graphite, Metric};
-use kv_log_macro as log;
-use std::path::Path;
-use tokio::{
-    self,
-    fs::File,
-    io::{self, AsyncBufReadExt, BufReader},
-    sync::broadcast::Sender,
-};
+//! Graphite lines read from a file once at start-up.
 
-pub async fn bind(path: String, sender: Sender<Metric>) -> Result<(), io::Error> {
-    let file_path = Path::new(&path);
-    let file = File::open(&file_path).await?;
-    let mut reader = BufReader::new(file);
-    log::info!( "Reciever listening", { proto: "file", addr: path });
-    let sender = sender.clone();
-    tokio::spawn(async move {
-        loop {
-            let mut buffer = String::new();
-            reader
-                .read_line(&mut buffer)
-                .await
-                .expect("unable to read line");
-            for metric in graphite::parse(buffer) {
-                sender
-                    .send(metric)
-                    .expect("failed to write data to channel");
-            }
-        }
-    });
+use super::{Publisher, receiver_error};
+use crate::Error;
+
+pub(super) async fn read(path: String, publisher: Publisher) -> Result<(), Error> {
+    let text = tokio::fs::read(&path)
+        .await
+        .map_err(receiver_error("file", &path))?;
+    publisher.publish_graphite(&String::from_utf8_lossy(&text));
+    log::info!("file receiver read {path}");
     Ok(())
 }

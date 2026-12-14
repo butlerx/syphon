@@ -1,28 +1,38 @@
-use super::graphite;
-use crate::parser::Metric;
-use kv_log_macro as log;
-use regex::Regex;
-use std::{error::Error, path::Path};
-use tokio::{fs::OpenOptions, prelude::*, sync::broadcast::Receiver};
+//! Append graphite lines to a file, created if missing.
 
-pub async fn uploader(
+use std::{io, sync::Arc};
+
+use tokio::{fs::OpenOptions, io::AsyncWriteExt};
+
+use super::{Sink, graphite};
+use crate::metric::Metric;
+
+pub(crate) struct File {
     path: String,
-    pattern: String,
-    mut rx: Receiver<Metric>,
-) -> Result<(), Box<dyn Error>> {
-    let file_path = Path::new(&path);
-    let mut file = OpenOptions::new()
-        .append(true)
-        .write(true)
-        .open(&file_path)
-        .await?;
-    log::info!( "conected to remote endpoint", { proto: "file", remote_addr: path, patter: pattern });
-    let re = Regex::new(&pattern).unwrap();
-    loop {
-        let res = rx.recv().await.unwrap();
-        if re.is_match(res.path()) {
-            file.write_all(&graphite::format(res).into_bytes()).await?;
-            log::debug!( "message sent", { proto: "file", remote_addr: path, patter: pattern });
-        }
+    file: Option<tokio::fs::File>,
+}
+
+impl File {
+    pub(crate) fn new(path: String) -> Self {
+        Self { path, file: None }
+    }
+}
+
+impl Sink for File {
+    async fn send(&mut self, batch: &[Arc<Metric>]) -> io::Result<()> {
+        let mut file = match self.file.take() {
+            Some(file) => file,
+            None => {
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&self.path)
+                    .await?
+            }
+        };
+        file.write_all(graphite(batch).as_bytes()).await?;
+        file.flush().await?;
+        self.file = Some(file);
+        Ok(())
     }
 }

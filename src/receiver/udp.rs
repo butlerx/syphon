@@ -1,26 +1,33 @@
-use crate::parser::{graphite, Metric};
-use kv_log_macro as log;
-use std::{io, net::SocketAddr};
-use tokio::{self, net::UdpSocket, sync::broadcast::Sender};
+//! Graphite plaintext over UDP. A datagram can hold several lines.
 
-static UDP_BUFFER_SIZE: usize = 1024;
+use tokio::net::UdpSocket;
+use tokio_util::sync::CancellationToken;
 
-pub async fn bind(addr: String, sender: Sender<Metric>) -> Result<(), io::Error> {
-    let mut socket = UdpSocket::bind(&addr).await?;
-    let mut buf: Vec<u8> = vec![0; UDP_BUFFER_SIZE];
-    let mut to_send: Option<(usize, SocketAddr)> = None;
-    log::info!( "Reciever listening", { proto: "udp", addr: addr});
+use super::{Publisher, receiver_error};
+use crate::Error;
 
+/// The largest UDP payload.
+const MAX_DATAGRAM: usize = 65_535;
+
+pub(super) async fn serve(
+    listen: String,
+    publisher: Publisher,
+    shutdown: CancellationToken,
+) -> Result<(), Error> {
+    let socket = UdpSocket::bind(&listen)
+        .await
+        .map_err(receiver_error("udp", &listen))?;
+    log::info!("udp receiver listening on {listen}");
+    let mut buf = vec![0; MAX_DATAGRAM];
     loop {
-        if let Some((size, peer)) = to_send {
-            let msg = String::from_utf8_lossy(&buf[0..size]).to_string();
-            for metric in graphite::parse(msg) {
-                sender
-                    .send(metric)
-                    .expect("failed to write data to channel");
-            }
-            log::debug!( "Recieved message", { proto: "udp", bytes: size, remote_addr: peer.to_string(), addr: addr});
+        let received = tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            received = socket.recv_from(&mut buf) => received,
+        };
+        match received {
+            Ok((len, _)) => publisher.publish_graphite(&String::from_utf8_lossy(&buf[..len])),
+            // Errors such as ICMP port unreachable belong to one packet, not the socket.
+            Err(err) => log::warn!("udp receiver on {listen}: {err}"),
         }
-        to_send = Some(socket.recv_from(&mut buf).await?);
     }
 }

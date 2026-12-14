@@ -1,42 +1,57 @@
-use crate::parser::{graphite, Metric};
-use kv_log_macro as log;
-use std::io;
-use tokio::{self, io::AsyncReadExt, net::TcpListener, sync::broadcast::Sender};
-static TCP_BUFFER_SIZE: usize = 1024;
+//! Graphite plaintext over TCP, one metric per line.
 
-pub async fn bind(addr: String, sender: Sender<Metric>) -> Result<(), io::Error> {
-    let mut listener = TcpListener::bind(&addr).await?;
-    log::info!( "Reciever listening", { proto: "tcp", addr: addr });
+use futures_util::StreamExt;
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::{
+    codec::{FramedRead, LinesCodec},
+    sync::CancellationToken,
+};
 
+use super::{Publisher, receiver_error};
+use crate::Error;
+
+/// Longest line accepted. Longer lines are dropped, and the connection with them.
+const MAX_LINE: usize = 64 * 1024;
+
+pub(super) async fn serve(
+    listen: String,
+    publisher: Publisher,
+    shutdown: CancellationToken,
+) -> Result<(), Error> {
+    let listener = TcpListener::bind(&listen)
+        .await
+        .map_err(receiver_error("tcp", &listen))?;
+    log::info!("tcp receiver listening on {listen}");
     loop {
-        let (mut socket, peer) = listener.accept().await?;
-        let sender = sender.clone();
-        tokio::spawn(async move {
-            let mut buf = vec![0; TCP_BUFFER_SIZE];
-            let local_addr = socket.local_addr().unwrap().to_string();
-            loop {
-                let size = socket
-                    .read(&mut buf)
-                    .await
-                    .expect("failed to read data from socket");
-
-                if size == 0 {
-                    return;
-                }
-                let msg = String::from_utf8_lossy(&buf[0..size]).to_string();
-                for metric in graphite::parse(msg) {
-                    sender
-                        .send(metric)
-                        .expect("failed to write data to channel");
-                }
-                log::debug!(
-                "Recieved message", {
-                proto: "tcp",
-                bytes: size,
-                remote_addr : peer.to_string(),
-                addr: local_addr,
-                });
+        let accepted = tokio::select! {
+            () = shutdown.cancelled() => return Ok(()),
+            accepted = listener.accept() => accepted,
+        };
+        match accepted {
+            Ok((stream, peer)) => {
+                log::debug!("tcp connection from {peer}");
+                tokio::spawn(connection(stream, publisher.clone(), shutdown.clone()));
             }
-        });
+            // Accept errors (fd exhaustion, aborted handshakes) are per connection.
+            Err(err) => log::warn!("tcp receiver on {listen}: accept failed: {err}"),
+        }
+    }
+}
+
+async fn connection(stream: TcpStream, publisher: Publisher, shutdown: CancellationToken) {
+    let mut lines = FramedRead::new(stream, LinesCodec::new_with_max_length(MAX_LINE));
+    loop {
+        let line = tokio::select! {
+            () = shutdown.cancelled() => return,
+            line = lines.next() => line,
+        };
+        match line {
+            Some(Ok(line)) => publisher.publish_graphite(&line),
+            Some(Err(err)) => {
+                log::warn!("tcp receiver: dropping connection: {err}");
+                return;
+            }
+            None => return,
+        }
     }
 }

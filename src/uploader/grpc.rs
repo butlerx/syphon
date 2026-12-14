@@ -1,45 +1,65 @@
-use crate::parser;
-use kv_log_macro as log;
-use regex::Regex;
-use std::error::Error;
-use tokio::sync::broadcast::Receiver;
+//! carbon-clickhouse's gRPC API: one `Carbon.Store` call per batch.
 
-pub mod carbon {
-    tonic::include_proto!("carbon");
+use std::{io, sync::Arc};
+
+use tonic::{
+    client::Grpc as Client,
+    codegen::http::uri::PathAndQuery,
+    transport::{Channel, Endpoint},
+};
+use tonic_prost::ProstCodec;
+
+use super::Sink;
+use crate::{
+    Error,
+    metric::Metric,
+    proto::carbon::{self, Empty, Payload, Point},
+};
+
+pub(crate) struct Grpc {
+    client: Client<Channel>,
 }
 
-use carbon::{carbon_client::CarbonClient, Metric, Payload, Point};
+impl Grpc {
+    /// The channel connects lazily and reconnects by itself.
+    pub(crate) fn new(address: &str) -> Result<Self, Error> {
+        let channel = Endpoint::from_shared(format!("http://{address}"))
+            .map_err(|source| Error::GrpcAddress {
+                address: address.to_owned(),
+                source,
+            })?
+            .connect_lazy();
+        Ok(Self {
+            client: Client::new(channel),
+        })
+    }
+}
 
-pub async fn uploader(
-    host: String,
-    port: i64,
-    pattern: String,
-    mut rx: Receiver<parser::Metric>,
-) -> Result<(), Box<dyn Error>> {
-    let re = Regex::new(&pattern).unwrap();
-    let remote_addr = format!("{}:{}", host, port);
-    let mut client = CarbonClient::connect(remote_addr.clone()).await?;
-    log::info!(
-        "conected to remote endpoint",{
-        proto: "grpc", remote_addr: remote_addr, patter: pattern}
-    );
-    loop {
-        let res = rx.recv().await.unwrap();
-        if re.is_match(res.path()) {
-            let request = tonic::Request::new(Payload {
-                metrics: vec![Metric {
-                    metric: res.path().into(),
-                    points: vec![Point {
-                        timestamp: *res.time() as u32,
-                        value: *res.value() as f64,
-                    }],
-                }],
-            });
-            let _ = client.store(request).await?;
-            log::debug!(
-                "message sent",{
-                proto: "grpc", remote_addr: remote_addr, patter: pattern}
-            );
-        }
+impl Sink for Grpc {
+    async fn send(&mut self, batch: &[Arc<Metric>]) -> io::Result<()> {
+        let payload = Payload {
+            metrics: batch.iter().map(|m| point(m)).collect(),
+        };
+        self.client.ready().await.map_err(io::Error::other)?;
+        self.client
+            .unary::<_, Empty, _>(
+                tonic::Request::new(payload),
+                PathAndQuery::from_static(carbon::STORE),
+                ProstCodec::default(),
+            )
+            .await
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+}
+
+/// Carbon timestamps are u32 seconds, which last until 2106.
+fn point(metric: &Metric) -> carbon::Metric {
+    carbon::Metric {
+        metric: metric.series(),
+        points: vec![Point {
+            timestamp: u32::try_from(metric.timestamp).unwrap_or(u32::MAX),
+            value: metric.value,
+        }],
     }
 }

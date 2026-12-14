@@ -1,49 +1,60 @@
+# syphon configuration. Every section is optional; this file shows the defaults
+# plus one example of each uploader.
+
 [metric]
-# Endpoint for store internal carbon metrics.
-# Valid values: "" or "local", "tcp://host:port", "udp://host:port"
+# Where syphon's own counters go.
+# "local" (or "") sends them through the uploaders below like any other metric.
+# "tcp://host:port" or "udp://host:port" sends them to that carbon endpoint only.
 endpoint = "local"
-# Interval of storing internal metrics. Like CARBON_METRIC_INTERVAL
-interval = "1m0s"
+# How often counters are reported.
+interval = "1m"
+# Prefix for every internal metric. {host} becomes the hostname, dots replaced.
+prefix   = "syphon.{host}"
 
-[[uploader.udp]]
-enabled = false
-host = "127.0.0.1"
-port = 2004
-
-[[uploader.tcp]]
-enabled = false
-host = "127.0.0.1"
-port = 2004
-
-[[uploader.file]]
-enabled = true
-path = "metrics_received.txt"
-# RegEx pattern to use to Determine if metric should be sent
-# Supports  full regex from https://docs.rs/regex/1.3.6/regex/
-pattern="metric.path*"
-
-# Designed for use with carbon-clickhouse
-# https://github.com/lomik/carbon-clickhouse/blob/master/grpc/carbon.proto
-[[uploader.grpc]]
-enabled = false
-host = "127.0.0.1"
-port = 2005
-
-[file]
-enabled = true
-path = "metrics.txt"
+# Receivers
 
 [udp]
 enabled = true
-listen = "127.0.0.1:2003"
-# Setting mode to promiscuous sets the interface to promiscuously listen
-# Allows to see traffic on a port already in use
-# mode = "promiscuous"
+listen  = "127.0.0.1:2003"
+# "promiscuous" copies packets sent to the port from a raw socket, so another
+# process can own the port. Linux only, and needs CAP_NET_RAW.
+mode    = "normal"
 
 [tcp]
 enabled = true
-listen = "127.0.0.1:2003"
+listen  = "127.0.0.1:2003"
 
 [prometheus]
+# Prometheus remote write. Point remote_write.url at http://<listen>/write.
+enabled = false
+listen  = "127.0.0.1:2006"
+
+[file]
+# Read graphite lines from this file once at start-up.
+enabled = false
+path    = "metrics.txt"
+
+# Uploaders. Each protocol can be listed any number of times. pattern is a regex
+# matched against the metric path (https://docs.rs/regex); only matches are sent.
+
+[[uploader.file]]
 enabled = true
-listen = "127.0.0.1:2006"
+path    = "metrics_received.txt"
+pattern = ".*"
+
+[[uploader.tcp]]
+enabled = false
+host    = "127.0.0.1"
+port    = 2004
+
+[[uploader.udp]]
+enabled = false
+host    = "127.0.0.1"
+port    = 2004
+
+# carbon-clickhouse's gRPC API:
+# https://github.com/go-graphite/carbon-clickhouse/blob/master/grpc/carbon.proto
+[[uploader.grpc]]
+enabled = false
+host    = "127.0.0.1"
+port    = 2005

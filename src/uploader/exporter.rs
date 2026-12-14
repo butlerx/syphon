@@ -51,10 +51,7 @@ impl Exporter {
             .with_state((Arc::clone(&latest), expire));
         let listen = listen.to_owned();
         tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown.cancelled_owned())
-                .await
-            {
+            if let Err(err) = crate::http::serve(listener, app, shutdown).await {
                 log::error!("exporter on {listen}: {err}");
             }
         });

@@ -1,2 +1,5 @@
+# Matches wetty.
+allow-unwrap-in-tests       = true
+avoid-breaking-exported-api = true
 # Proper nouns that doc_markdown would otherwise want in backticks. ".." keeps the defaults.
-doc-valid-idents = ["DogStatsD", "OpenMetrics", "OpenTelemetry", "StatsD", ".."]
+doc-valid-idents            = ["DogStatsD", "OpenMetrics", "OpenTelemetry", "StatsD", ".."]

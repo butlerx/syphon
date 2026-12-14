@@ -323,3 +323,76 @@ async fn statsd_in_statsd_out() {
     front_task.await.expect("task").expect("front succeeds");
     back_task.await.expect("task").expect("back succeeds");
 }
+
+#[tokio::test]
+async fn http_layers_decompress_and_limit() {
+    use std::io::Write;
+
+    let (http, push) = (free_port(), free_port());
+    let shutdown = CancellationToken::new();
+    let running = start(
+        &format!(
+            r#"
+            [metric]
+            interval = "1h"
+            [tcp]
+            enabled = false
+            [udp]
+            enabled = false
+            [otlp]
+            enabled = true
+            grpc_listen = ""
+            http_listen = "127.0.0.1:{http}"
+            [openmetrics]
+            enabled = true
+            listen = "127.0.0.1:{push}"
+            "#
+        ),
+        &shutdown,
+    );
+    let client = reqwest::Client::new();
+
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&gauge("app.temp", 1.0, &[]).encode_to_vec())
+        .expect("gzip");
+    let gzipped = gz.finish().expect("gzip");
+    let status = eventually(|| {
+        let (client, body) = (client.clone(), gzipped.clone());
+        async move {
+            Some(
+                client
+                    .post(format!("http://127.0.0.1:{http}/v1/metrics"))
+                    .header("content-type", "application/x-protobuf")
+                    .header("content-encoding", "gzip")
+                    .body(body)
+                    .send()
+                    .await
+                    .ok()?
+                    .status(),
+            )
+        }
+    })
+    .await;
+    assert!(status.is_success(), "gzip OTLP: {status}");
+
+    let huge = "a 1\n".repeat(5 * 1024 * 1024);
+    let status = eventually(|| {
+        let (client, body) = (client.clone(), huge.clone());
+        async move {
+            Some(
+                client
+                    .post(format!("http://127.0.0.1:{push}/"))
+                    .body(body)
+                    .send()
+                    .await
+                    .ok()?
+                    .status(),
+            )
+        }
+    })
+    .await;
+    assert_eq!(status, reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+
+    shutdown.cancel();
+    running.await.expect("task").expect("run succeeds");
+}

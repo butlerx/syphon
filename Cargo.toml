@@ -2,7 +2,7 @@
 name         = "syphon"
 version      = "0.1.0"
 edition      = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description  = "Metrics proxy and forwarder for graphite, Prometheus, OpenTelemetry, OpenMetrics and StatsD"
 license      = "Apache-2.0"
 authors      = ["Cian Butler <butlerx@notthe.cloud>"]
@@ -22,7 +22,6 @@ axum                = { version = "0.8", default-features = false, features = ["
 cadence             = "1"
 clap                = { version = "4", features = ["derive"] }
 env_logger          = "0.11"
-flate2              = "1"
 futures-util        = { version = "0.3", default-features = false }
 gethostname         = "1"
 jiff                = { version = "0.2", default-features = false, features = ["std"] }
@@ -42,8 +41,10 @@ tokio-util          = { version = "0.7", features = ["codec"] }
 toml                = "1"
 tonic               = { version = "0.14", features = ["gzip"] }
 tonic-prost         = "0.14"
+tower-http          = { version = "0.7", features = ["catch-panic", "decompression-deflate", "decompression-gzip", "limit", "timeout"] }
 
 [dev-dependencies]
+flate2     = "1"
 reqwest    = { version = "0.13", default-features = false }
 tempfile   = "3"
 tokio      = { version = "1", features = ["test-util"] }
@@ -53,9 +54,19 @@ toml       = "1"
 [target.'cfg(target_os = "linux")'.dependencies]
 socket2 = { version = "0.6", features = ["all"] }
 
+# Matches wetty's server crate.
 [lints.clippy]
-all      = { level = "warn", priority = -1 }
-pedantic = { level = "warn", priority = -1 }
+all              = { level = "warn", priority = -1 }
+assert_is_empty  = "allow"
+mod_module_files = "warn"
+pedantic         = { level = "warn", priority = -1 }
+perf             = { level = "deny", priority = -1 }
+unwrap_used      = "warn"
 
 [lints.rust]
 unsafe_code = "deny"
+
+[profile.release]
+strip         = true
+lto           = true
+codegen-units = 1

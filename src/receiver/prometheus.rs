@@ -36,8 +36,7 @@ pub(super) async fn serve(
         .route("/", get(async || INFO))
         .fallback(any(write))
         .with_state(publisher);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown.cancelled_owned())
+    crate::http::serve(listener, app, shutdown)
         .await
         .map_err(receiver_error("prometheus", &listen))
 }
@@ -56,6 +55,13 @@ async fn write(State(publisher): State<Publisher>, body: Bytes) -> (StatusCode, 
 }
 
 fn decode(body: &[u8]) -> Result<WriteRequest, String> {
+    // Snappy states the decoded size up front; refuse a bomb before allocating.
+    let size = snap::raw::decompress_len(body).map_err(|err| format!("snappy: {err}"))?;
+    if size > crate::http::BODY_LIMIT {
+        return Err(format!(
+            "snappy body decodes to {size} bytes, over the limit"
+        ));
+    }
     let raw = snap::raw::Decoder::new()
         .decompress_vec(body)
         .map_err(|err| format!("snappy: {err}"))?;

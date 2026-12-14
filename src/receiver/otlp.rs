@@ -1,7 +1,5 @@
 //! OTLP metrics over gRPC (`opentelemetry.proto.collector.metrics.v1.MetricsService`)
-//! and HTTP (`POST /v1/metrics`, protobuf, optionally gzipped).
-
-use std::io::Read;
+//! and HTTP (`POST /v1/metrics`, protobuf, optionally gzip or deflate).
 
 use axum::{
     Router,
@@ -72,8 +70,7 @@ pub(super) async fn serve_http(
     let app = Router::new()
         .route("/v1/metrics", post(export))
         .with_state(publisher);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown.cancelled_owned())
+    crate::http::serve(listener, app, shutdown)
         .await
         .map_err(receiver_error("otlp http", &listen))
 }
@@ -96,15 +93,9 @@ async fn export(
             b"syphon accepts OTLP/HTTP as application/x-protobuf\n".to_vec(),
         );
     }
-    let decoded = match header(header::CONTENT_ENCODING) {
-        "gzip" => gunzip(&body),
-        "" | "identity" => Ok(body.to_vec()),
-        other => Err(format!("unsupported content-encoding {other}")),
-    }
-    .and_then(|raw| {
-        ExportMetricsServiceRequest::decode(raw.as_slice())
-            .map_err(|err| format!("protobuf: {err}"))
-    });
+    // RequestDecompressionLayer has already decoded gzip and deflate bodies.
+    let decoded =
+        ExportMetricsServiceRequest::decode(body).map_err(|err| format!("protobuf: {err}"));
     match decoded {
         Ok(request) => {
             publisher.publish(otlp::from_request(request, metric::now()));
@@ -123,12 +114,4 @@ async fn export(
             )
         }
     }
-}
-
-fn gunzip(body: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    flate2::read::GzDecoder::new(body)
-        .read_to_end(&mut out)
-        .map_err(|err| format!("gzip: {err}"))?;
-    Ok(out)
 }

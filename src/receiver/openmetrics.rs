@@ -37,8 +37,7 @@ pub(super) async fn serve(
         .map_err(receiver_error("openmetrics", &listen))?;
     log::info!("openmetrics receiver listening on {listen}");
     let app = Router::new().fallback(any(push)).with_state(publisher);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown.cancelled_owned())
+    crate::http::serve(listener, app, shutdown)
         .await
         .map_err(receiver_error("openmetrics", &listen))
 }
@@ -64,19 +63,16 @@ async fn push(
     }
 }
 
-/// Parse a whole exposition. The parser can panic on some malformed input, so a
-/// panic is reported as a parse error rather than taking the connection down.
+/// Parse a whole exposition. If the parser panics on malformed input, the
+/// server's `CatchPanicLayer` answers 500 and the connection survives.
 fn parse(text: &str, openmetrics: bool, now: u64) -> Result<Vec<Metric>, String> {
-    std::panic::catch_unwind(|| {
-        if openmetrics {
-            openmetrics_parser::openmetrics::parse_openmetrics(text)
-                .map(|e| flatten(e, 1.0, now, openmetrics_value))
-        } else {
-            openmetrics_parser::prometheus::parse_prometheus(text)
-                .map(|e| flatten(e, 0.001, now, prometheus_value))
-        }
-    })
-    .map_err(|_| "malformed exposition".to_owned())?
+    if openmetrics {
+        openmetrics_parser::openmetrics::parse_openmetrics(text)
+            .map(|e| flatten(e, 1.0, now, openmetrics_value))
+    } else {
+        openmetrics_parser::prometheus::parse_prometheus(text)
+            .map(|e| flatten(e, 0.001, now, prometheus_value))
+    }
     .map_err(|err| err.to_string())
 }
 

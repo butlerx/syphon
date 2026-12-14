@@ -6,6 +6,7 @@
 
 mod config;
 mod error;
+mod http;
 mod metric;
 mod openmetrics;
 mod otlp;

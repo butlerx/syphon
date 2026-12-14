@@ -3,16 +3,40 @@
 use std::{
     collections::BTreeMap,
     fmt,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 /// One sample of one series. Tags are kept sorted so the graphite form is stable.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Metric {
     pub(crate) path: String,
     pub(crate) tags: BTreeMap<String, String>,
     pub(crate) value: f64,
     pub(crate) timestamp: u64,
+    /// What the series measures, where its source said.
+    pub(crate) kind: Kind,
+    /// What the series means, where its source said: OpenMetrics `# HELP` or an
+    /// OTLP description. Shared by every series of a family.
+    pub(crate) description: Option<Arc<str>>,
+}
+
+/// A series' type. Histograms and summaries arrive flattened, Prometheus-style:
+/// `_bucket` series with an `le` tag, quantile series with a `quantile` tag, and
+/// `_sum` and `_count`. Each carries its family's kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// Graphite and Prometheus remote write don't say.
+    #[default]
+    Unknown,
+    /// A value that goes up and down, or resets each interval.
+    Gauge,
+    /// A cumulative total that only goes up, from a fixed start.
+    Counter,
+    /// A flattened histogram: `_bucket`, `_sum` and `_count`.
+    Histogram,
+    /// A flattened summary: quantiles, `_sum` and `_count`.
+    Summary,
 }
 
 /// A readable form for logs: `path{key=value,key=value} value @timestamp`, or
@@ -56,6 +80,7 @@ mod tests {
                 .collect(),
             value: 3.0,
             timestamp: 1,
+            ..Metric::default()
         }
     }
 

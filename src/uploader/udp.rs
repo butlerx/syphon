@@ -82,6 +82,7 @@ mod tests {
             tags: BTreeMap::new(),
             value: 1.0,
             timestamp: 1,
+            ..Metric::default()
         })
     }
 

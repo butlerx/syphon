@@ -105,13 +105,16 @@ impl Aggregate {
     }
 
     /// Everything aggregated this interval. Counters, timers and sets reset;
-    /// gauges keep their value.
+    /// gauges keep their value. Everything is a gauge: counters, timers and sets
+    /// restart each interval, so none is a cumulative counter.
     fn flush(&mut self, percentiles: &[f64], now: u64) -> Vec<Metric> {
         let metric = |key: &Key, suffix: &str, value: f64| Metric {
             path: format!("{}{suffix}", key.name),
             tags: key.tags.clone(),
             value,
             timestamp: now,
+            kind: metric::Kind::Gauge,
+            description: None,
         };
         let counters = self.counters.drain().map(|(k, v)| metric(&k, "", v));
         let gauges = self.gauges.iter().map(|(k, v)| metric(k, "", *v));

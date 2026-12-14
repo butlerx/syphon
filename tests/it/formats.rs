@@ -111,13 +111,14 @@ async fn otlp_metrics_are_served_by_the_exporter() {
     let prometheus = eventually(|| scrape("text/plain")).await;
     assert_eq!(
         prometheus,
-        "app_queue_depth{queue=\"jobs\"} 3\napp_temp 21.5\n"
+        "# TYPE app_queue_depth gauge\napp_queue_depth{queue=\"jobs\"} 3\n\
+         # TYPE app_temp gauge\napp_temp 21.5\n"
     );
     let openmetrics = scrape("application/openmetrics-text")
         .await
         .expect("scrape");
     assert!(
-        openmetrics.ends_with("app_temp 21.5\n# EOF\n"),
+        openmetrics.ends_with("# TYPE app_temp gauge\napp_temp 21.5\n# EOF\n"),
         "{openmetrics}"
     );
 

@@ -6,9 +6,10 @@
 //! whether they arrived as OTLP, Prometheus or OpenMetrics. Resource and data point
 //! attributes become tags; a data point's attribute wins over its resource's.
 //!
-//! Outbound, every metric becomes a gauge with its tags as attributes.
+//! Outbound, metrics keep their kind where OTLP has one (see [`to_request`]),
+//! with their tags as attributes.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use num_traits::ToPrimitive;
 
@@ -16,13 +17,17 @@ use opentelemetry_proto::tonic::{
     collector::metrics::v1::ExportMetricsServiceRequest,
     common::v1::{AnyValue, KeyValue, any_value},
     metrics::v1::{
-        Gauge, HistogramDataPoint, Metric as OtlpMetric, NumberDataPoint, ResourceMetrics,
-        ScopeMetrics, SummaryDataPoint, metric::Data, number_data_point,
+        AggregationTemporality, Gauge, Histogram, HistogramDataPoint, Metric as OtlpMetric,
+        NumberDataPoint, ResourceMetrics, ScopeMetrics, Sum, Summary, SummaryDataPoint,
+        metric::Data, number_data_point, summary_data_point::ValueAtQuantile,
     },
     resource::v1::Resource,
 };
 
-use crate::{format::graphite::escape, metric::Metric};
+use crate::{
+    format::graphite::escape,
+    metric::{Kind, Metric},
+};
 
 /// `DataPointFlags.FLAG_NO_RECORDED_VALUE`: the point is a gap, not a value.
 const NO_RECORDED_VALUE: u32 = 1;
@@ -39,46 +44,73 @@ pub(crate) fn from_request(request: ExportMetricsServiceRequest, now: u64) -> Ve
             rm.scope_metrics
                 .into_iter()
                 .flat_map(|sm| sm.metrics)
-                .flat_map(move |m| from_metric(m, &resource, now))
+                .flat_map(move |m| from_metric(&m, &resource, now))
         })
         .collect()
 }
 
-fn from_metric(metric: OtlpMetric, resource: &Tags, now: u64) -> Vec<Metric> {
-    let series = Series {
+/// Monotonic cumulative sums are counters, cumulative histograms histograms,
+/// and exponential histograms (only `_count` and `_sum` survive) summaries. Anything
+/// with delta temporality restarts each export, so it's a gauge.
+fn from_metric(metric: &OtlpMetric, resource: &Tags, now: u64) -> Vec<Metric> {
+    let description: Option<Arc<str>> =
+        (!metric.description.is_empty()).then(|| metric.description.as_str().into());
+    let series = |kind| Series {
         name: &metric.name,
         resource,
         now,
+        kind,
+        description: description.clone(),
     };
-    match metric.data {
-        Some(Data::Gauge(Gauge { data_points })) => numbers(&series, &data_points),
-        Some(Data::Sum(sum)) => numbers(&series, &sum.data_points),
-        Some(Data::Histogram(h)) => h
-            .data_points
-            .iter()
-            .filter(|p| p.flags & NO_RECORDED_VALUE == 0)
-            .flat_map(|p| histogram(&series, p))
-            .collect(),
-        Some(Data::ExponentialHistogram(h)) => h
-            .data_points
-            .iter()
-            .filter(|p| p.flags & NO_RECORDED_VALUE == 0)
-            .flat_map(|p| {
-                let time = p.time_unix_nano;
-                [series.point("_count", &p.attributes, None, count_f64(p.count), time)]
-                    .into_iter()
-                    .chain(
-                        p.sum
-                            .map(|sum| series.point("_sum", &p.attributes, None, sum, time)),
-                    )
-            })
-            .collect(),
-        Some(Data::Summary(s)) => s
-            .data_points
-            .iter()
-            .filter(|p| p.flags & NO_RECORDED_VALUE == 0)
-            .flat_map(|p| summary(&series, p))
-            .collect(),
+    let cumulative = |temporality: i32, kind| {
+        if temporality == AggregationTemporality::Cumulative as i32 {
+            kind
+        } else {
+            Kind::Gauge
+        }
+    };
+    match &metric.data {
+        Some(Data::Gauge(Gauge { data_points })) => numbers(&series(Kind::Gauge), data_points),
+        Some(Data::Sum(sum)) => {
+            let kind = if sum.is_monotonic {
+                cumulative(sum.aggregation_temporality, Kind::Counter)
+            } else {
+                Kind::Gauge
+            };
+            numbers(&series(kind), &sum.data_points)
+        }
+        Some(Data::Histogram(h)) => {
+            let series = series(cumulative(h.aggregation_temporality, Kind::Histogram));
+            h.data_points
+                .iter()
+                .filter(|p| p.flags & NO_RECORDED_VALUE == 0)
+                .flat_map(|p| histogram(&series, p))
+                .collect()
+        }
+        Some(Data::ExponentialHistogram(h)) => {
+            let series = series(cumulative(h.aggregation_temporality, Kind::Summary));
+            h.data_points
+                .iter()
+                .filter(|p| p.flags & NO_RECORDED_VALUE == 0)
+                .flat_map(|p| {
+                    let time = p.time_unix_nano;
+                    [series.point("_count", &p.attributes, None, count_f64(p.count), time)]
+                        .into_iter()
+                        .chain(
+                            p.sum
+                                .map(|sum| series.point("_sum", &p.attributes, None, sum, time)),
+                        )
+                })
+                .collect()
+        }
+        Some(Data::Summary(s)) => {
+            let series = series(Kind::Summary);
+            s.data_points
+                .iter()
+                .filter(|p| p.flags & NO_RECORDED_VALUE == 0)
+                .flat_map(|p| summary(&series, p))
+                .collect()
+        }
         None => Vec::new(),
     }
 }
@@ -88,6 +120,8 @@ struct Series<'a> {
     name: &'a str,
     resource: &'a Tags,
     now: u64,
+    kind: Kind,
+    description: Option<Arc<str>>,
 }
 
 impl Series<'_> {
@@ -107,6 +141,8 @@ impl Series<'_> {
             tags: all,
             value,
             timestamp: seconds(time, self.now),
+            kind: self.kind,
+            description: self.description.clone(),
         }
     }
 }
@@ -218,25 +254,29 @@ fn seconds(nanos: u64, now: u64) -> u64 {
     }
 }
 
-/// An export request carrying `metrics` as gauges from a `syphon` resource.
+/// An export request for `metrics` from a `syphon` resource.
+///
+/// Counters become cumulative monotonic sums, and gauges and untyped metrics
+/// gauges. Histogram and summary series are regrouped into data points, by
+/// family, tags and timestamp; a group missing a part in this batch (its
+/// `+Inf` bucket, `_count` or `_sum`) is sent as gauges instead.
 pub(crate) fn to_request<'a>(
     metrics: impl IntoIterator<Item = &'a Metric>,
 ) -> ExportMetricsServiceRequest {
-    let metrics = metrics
-        .into_iter()
-        .map(|m| OtlpMetric {
-            name: m.path.clone(),
-            data: Some(Data::Gauge(Gauge {
-                data_points: vec![NumberDataPoint {
-                    attributes: m.tags.iter().map(|(k, v)| string_attribute(k, v)).collect(),
-                    time_unix_nano: m.timestamp.saturating_mul(1_000_000_000),
-                    value: Some(number_data_point::Value::AsDouble(m.value)),
-                    ..NumberDataPoint::default()
-                }],
-            })),
-            ..OtlpMetric::default()
-        })
-        .collect();
+    let mut out = Vec::new();
+    let mut groups: BTreeMap<GroupKey<'a>, Group<'a>> = BTreeMap::new();
+    for metric in metrics {
+        match group_key(metric) {
+            Some(key) => groups.entry(key).or_default().parts.push(metric),
+            None => out.push(number_metric(metric)),
+        }
+    }
+    for (key, group) in groups {
+        match group.assemble(&key) {
+            Some(metric) => out.push(metric),
+            None => out.extend(group.parts.iter().map(|m| number_metric(m))),
+        }
+    }
     ExportMetricsServiceRequest {
         resource_metrics: vec![ResourceMetrics {
             resource: Some(Resource {
@@ -244,12 +284,169 @@ pub(crate) fn to_request<'a>(
                 ..Resource::default()
             }),
             scope_metrics: vec![ScopeMetrics {
-                metrics,
+                metrics: out,
                 ..ScopeMetrics::default()
             }],
             ..ResourceMetrics::default()
         }],
     }
+}
+
+/// A counter as a cumulative monotonic sum; anything else as a gauge.
+fn number_metric(m: &Metric) -> OtlpMetric {
+    let data_points = vec![NumberDataPoint {
+        attributes: attributes(m.tags.iter()),
+        time_unix_nano: nanos(m.timestamp),
+        value: Some(number_data_point::Value::AsDouble(m.value)),
+        ..NumberDataPoint::default()
+    }];
+    let data = if m.kind == Kind::Counter {
+        Data::Sum(Sum {
+            data_points,
+            aggregation_temporality: AggregationTemporality::Cumulative as i32,
+            is_monotonic: true,
+        })
+    } else {
+        Data::Gauge(Gauge { data_points })
+    };
+    OtlpMetric {
+        name: m.path.clone(),
+        description: description(m),
+        data: Some(data),
+        ..OtlpMetric::default()
+    }
+}
+
+/// One histogram or summary point: kind, family, tags but `le`/`quantile`, time.
+type GroupKey<'a> = (u8, String, Vec<(&'a str, &'a str)>, u64);
+
+/// The point a histogram or summary series belongs to; `None` for other kinds.
+fn group_key(m: &Metric) -> Option<GroupKey<'_>> {
+    let (rank, suffixes): (u8, &[&str]) = match m.kind {
+        Kind::Histogram => (0, &["_bucket", "_count", "_sum"]),
+        Kind::Summary => (1, &["_count", "_sum"]),
+        _ => return None,
+    };
+    let family = suffixes
+        .iter()
+        .find_map(|s| m.path.strip_suffix(s))
+        .unwrap_or(&m.path)
+        .to_owned();
+    let tags = m
+        .tags
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "le" | "quantile"))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    Some((rank, family, tags, m.timestamp))
+}
+
+/// The flattened series of one histogram or summary point.
+#[derive(Default)]
+struct Group<'a> {
+    parts: Vec<&'a Metric>,
+}
+
+impl Group<'_> {
+    fn part(&self, family: &str, suffix: &str) -> Option<&Metric> {
+        self.parts
+            .iter()
+            .copied()
+            .find(|m| m.path.strip_prefix(family) == Some(suffix))
+    }
+
+    /// The whole point as one OTLP metric, if every part is here.
+    fn assemble(&self, (rank, family, tags, timestamp): &GroupKey<'_>) -> Option<OtlpMetric> {
+        let count = self.part(family, "_count")?;
+        let sum = self.part(family, "_sum")?.value;
+        let attributes = attributes(tags.iter().map(|(k, v)| (*k, *v)));
+        let time_unix_nano = nanos(*timestamp);
+        let data = if *rank == 0 {
+            let mut buckets: Vec<(f64, f64)> = self
+                .parts
+                .iter()
+                .filter(|m| m.path.strip_prefix(family.as_str()) == Some("_bucket"))
+                .map(|m| Some((parse_bound(m.tags.get("le")?)?, m.value)))
+                .collect::<Option<_>>()?;
+            buckets.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if buckets.last().is_none_or(|(le, _)| *le != f64::INFINITY) {
+                return None;
+            }
+            // Prometheus buckets are cumulative; OTLP's count each bucket alone.
+            let counts = buckets
+                .iter()
+                .scan(0.0, |below, (_, total)| {
+                    let own = (total - *below).max(0.0);
+                    *below = *total;
+                    Some(own.to_u64().unwrap_or(0))
+                })
+                .collect();
+            Data::Histogram(Histogram {
+                data_points: vec![HistogramDataPoint {
+                    attributes,
+                    time_unix_nano,
+                    count: count.value.to_u64()?,
+                    sum: Some(sum),
+                    bucket_counts: counts,
+                    explicit_bounds: buckets[..buckets.len() - 1].iter().map(|b| b.0).collect(),
+                    ..HistogramDataPoint::default()
+                }],
+                aggregation_temporality: AggregationTemporality::Cumulative as i32,
+            })
+        } else {
+            let quantile_values = self
+                .parts
+                .iter()
+                .filter(|m| m.path == *family)
+                .map(|m| {
+                    Some(ValueAtQuantile {
+                        quantile: parse_bound(m.tags.get("quantile")?)?,
+                        value: m.value,
+                    })
+                })
+                .collect::<Option<_>>()?;
+            Data::Summary(Summary {
+                data_points: vec![SummaryDataPoint {
+                    attributes,
+                    time_unix_nano,
+                    count: count.value.to_u64()?,
+                    sum,
+                    quantile_values,
+                    ..SummaryDataPoint::default()
+                }],
+            })
+        };
+        Some(OtlpMetric {
+            name: family.clone(),
+            description: description(count),
+            data: Some(data),
+            ..OtlpMetric::default()
+        })
+    }
+}
+
+/// A bucket bound or quantile tag: `0.5`, `+Inf`, or `+Inf` escaped as `%2BInf`.
+fn parse_bound(text: &str) -> Option<f64> {
+    match text {
+        "+Inf" | "%2BInf" => Some(f64::INFINITY),
+        "-Inf" => Some(f64::NEG_INFINITY),
+        text => text.parse().ok(),
+    }
+}
+
+fn attributes<'a>(
+    tags: impl Iterator<Item = (impl AsRef<str> + 'a, impl AsRef<str> + 'a)>,
+) -> Vec<KeyValue> {
+    tags.map(|(k, v)| string_attribute(k.as_ref(), v.as_ref()))
+        .collect()
+}
+
+fn description(m: &Metric) -> String {
+    m.description.as_deref().unwrap_or_default().to_owned()
+}
+
+fn nanos(seconds: u64) -> u64 {
+    seconds.saturating_mul(1_000_000_000)
 }
 
 fn string_attribute(key: &str, value: &str) -> KeyValue {
@@ -361,8 +558,172 @@ mod tests {
             tags: [("k".to_owned(), "v".to_owned())].into(),
             value: 2.5,
             timestamp: 42,
+            ..Metric::default()
         };
         let back = from_request(to_request([&metric]), NOW);
         assert_eq!(lines(&back), ["a.b;k=v;service.name=syphon 2.5 42\n"]);
+    }
+
+    fn kinds(metrics: &[Metric]) -> Vec<(String, Kind, Option<&str>)> {
+        let mut kinds: Vec<_> = metrics
+            .iter()
+            .map(|m| (m.path.clone(), m.kind, m.description.as_deref()))
+            .collect();
+        kinds.sort_by(|a, b| a.0.cmp(&b.0));
+        kinds.dedup();
+        kinds
+    }
+
+    fn sum(name: &str, monotonic: bool, temporality: AggregationTemporality) -> OtlpMetric {
+        OtlpMetric {
+            name: name.into(),
+            description: format!("about {name}"),
+            data: Some(Data::Sum(Sum {
+                data_points: vec![NumberDataPoint {
+                    value: Some(number_data_point::Value::AsDouble(1.0)),
+                    ..NumberDataPoint::default()
+                }],
+                is_monotonic: monotonic,
+                aggregation_temporality: temporality as i32,
+            })),
+            ..OtlpMetric::default()
+        }
+    }
+
+    #[test]
+    fn only_monotonic_cumulative_sums_are_counters() {
+        let metrics = from_request(
+            request(vec![
+                sum("total", true, AggregationTemporality::Cumulative),
+                sum("delta", true, AggregationTemporality::Delta),
+                sum("level", false, AggregationTemporality::Cumulative),
+            ]),
+            NOW,
+        );
+        assert_eq!(
+            kinds(&metrics),
+            [
+                ("delta".into(), Kind::Gauge, Some("about delta")),
+                ("level".into(), Kind::Gauge, Some("about level")),
+                ("total".into(), Kind::Counter, Some("about total")),
+            ]
+        );
+    }
+
+    #[test]
+    fn counters_go_out_as_monotonic_sums() {
+        let counter = Metric {
+            path: "requests".into(),
+            value: 3.0,
+            kind: Kind::Counter,
+            description: Some("Requests.".into()),
+            ..Metric::default()
+        };
+        let request = to_request([&counter]);
+        let [m] = request.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .clone()
+            .try_into()
+            .expect("one metric");
+        assert_eq!(m.description, "Requests.");
+        let Some(Data::Sum(sum)) = m.data else {
+            panic!("not a sum: {m:?}")
+        };
+        assert!(sum.is_monotonic);
+        assert_eq!(
+            sum.aggregation_temporality,
+            AggregationTemporality::Cumulative as i32
+        );
+        assert_eq!(kinds(&from_request(request, NOW))[0].1, Kind::Counter);
+    }
+
+    fn latency() -> OtlpMetric {
+        OtlpMetric {
+            name: "latency".into(),
+            description: "Seconds.".into(),
+            data: Some(Data::Histogram(Histogram {
+                data_points: vec![HistogramDataPoint {
+                    attributes: vec![string_attribute("route", "/a")],
+                    time_unix_nano: T,
+                    count: 6,
+                    sum: Some(1.5),
+                    bucket_counts: vec![1, 2, 3],
+                    explicit_bounds: vec![0.1, 1.0],
+                    ..HistogramDataPoint::default()
+                }],
+                aggregation_temporality: AggregationTemporality::Cumulative as i32,
+            })),
+            ..OtlpMetric::default()
+        }
+    }
+
+    #[test]
+    fn histograms_are_reassembled_on_the_way_out() {
+        let first = from_request(request(vec![latency()]), NOW);
+        assert!(first.iter().all(|m| m.kind == Kind::Histogram));
+        let out = to_request(&first);
+        let [m] = out.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .clone()
+            .try_into()
+            .expect("one histogram");
+        assert_eq!(
+            (m.name.as_str(), m.description.as_str()),
+            ("latency", "Seconds.")
+        );
+        let Some(Data::Histogram(h)) = m.data else {
+            panic!("not a histogram: {m:?}")
+        };
+        let [p] = h.data_points.try_into().expect("one point");
+        assert_eq!(p.bucket_counts, [1, 2, 3]);
+        assert_eq!(p.explicit_bounds, [0.1, 1.0]);
+        assert_eq!((p.count, p.sum), (6, Some(1.5)));
+    }
+
+    #[test]
+    fn incomplete_histograms_go_out_as_gauges() {
+        let parts: Vec<_> = from_request(request(vec![latency()]), NOW)
+            .into_iter()
+            .filter(|m| m.path != "latency_count")
+            .collect();
+        let out = to_request(&parts);
+        let metrics = &out.resource_metrics[0].scope_metrics[0].metrics;
+        assert_eq!(metrics.len(), parts.len());
+        assert!(
+            metrics
+                .iter()
+                .all(|m| matches!(m.data, Some(Data::Gauge(_))))
+        );
+    }
+
+    #[test]
+    fn summaries_are_reassembled_on_the_way_out() {
+        let part = |path: &str, quantile: Option<&str>, value| Metric {
+            path: path.into(),
+            tags: quantile
+                .map(|q| ("quantile".to_owned(), q.to_owned()))
+                .into_iter()
+                .collect(),
+            value,
+            kind: Kind::Summary,
+            ..Metric::default()
+        };
+        let parts = [
+            part("rpc", Some("0.5"), 0.2),
+            part("rpc", Some("0.99"), 0.9),
+            part("rpc_count", None, 10.0),
+            part("rpc_sum", None, 3.0),
+        ];
+        let out = to_request(&parts);
+        let [m] = out.resource_metrics[0].scope_metrics[0]
+            .metrics
+            .clone()
+            .try_into()
+            .expect("one summary");
+        let Some(Data::Summary(s)) = m.data else {
+            panic!("not a summary: {m:?}")
+        };
+        let [p] = s.data_points.try_into().expect("one point");
+        assert_eq!((p.count, p.sum, p.quantile_values.len()), (10, 3.0, 2));
     }
 }

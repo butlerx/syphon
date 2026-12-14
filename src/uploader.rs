@@ -504,6 +504,7 @@ mod tests {
             tags: BTreeMap::new(),
             value: 1.0,
             timestamp: 1,
+            ..Metric::default()
         })])
     }
 
@@ -583,6 +584,7 @@ mod tests {
                 tags: BTreeMap::new(),
                 value: 1.0,
                 timestamp: 1,
+                ..Metric::default()
             }));
             tokio::task::yield_now().await;
         }

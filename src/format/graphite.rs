@@ -50,6 +50,7 @@ fn parse_line(line: &str, now: u64) -> Option<Metric> {
         tags,
         value,
         timestamp,
+        ..Metric::default()
     })
 }
 

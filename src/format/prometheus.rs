@@ -59,6 +59,7 @@ pub(crate) fn metrics(request: WriteRequest) -> impl Iterator<Item = Metric> {
                     tags: tags.clone(),
                     value: sample.value,
                     timestamp: u64::try_from(sample.timestamp / 1000).ok()?,
+                    ..Metric::default()
                 })
             })
     })

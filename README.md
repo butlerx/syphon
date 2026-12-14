@@ -124,7 +124,8 @@ same tables as `[uploader]`:
 listen = "0.0.0.0:9090"     # syphon_uploader_data_point_exported{...} on /metrics
 ```
 
-Prometheus and OpenMetrics output write the dots as underscores.
+Each has a description. Prometheus and OpenMetrics output write the dots as
+underscores and add `_total` to counters, with `# HELP` and `# TYPE` lines.
 
 ### Environment variables
 
@@ -159,6 +160,25 @@ tag, `_sum`, `_count`, a `quantile` tag), so a series looks the same whichever
 way it arrived. Tag values are percent-encoded where they'd break graphite's
 `;` and `=` syntax. Going out to OpenMetrics, characters a metric name can't
 hold become `_`: `app.requests` is served as `app_requests`.
+
+### Types and descriptions
+
+Where a source says what a metric is, syphon keeps it:
+
+| Source | Type | Description |
+|---|---|---|
+| OpenMetrics or Prometheus text | `# TYPE` | `# HELP` |
+| OTLP | gauge; counter for a monotonic cumulative sum; histogram; summary | `description` |
+| StatsD | gauge: every value restarts each interval | none |
+| Internal metrics | counter, gauge or histogram | yes |
+| Graphite, Prometheus remote write | unknown | none |
+
+OpenMetrics and Prometheus output write `# HELP` and `# TYPE` per family (none
+for unknown), and counters end in `_total`. OTLP output sends counters as
+cumulative monotonic sums, and regroups histogram and summary series into real
+data points when all of a point's series are in the same batch; otherwise, and
+for unknown types, it sends gauges. Graphite, carbon gRPC and StatsD output
+carry no types.
 
 ### OpenTelemetry
 

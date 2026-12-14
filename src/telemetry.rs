@@ -24,7 +24,7 @@ use metrics::{
 use metrics_util::registry::{AtomicStorage, Registry};
 use num_traits::ToPrimitive;
 
-use crate::metric::Metric;
+use crate::metric::{Kind, Metric};
 
 /// Data points a receiver accepted. Attributes: `otel.component.type`.
 pub(crate) const RECEIVED: &str = "syphon.receiver.data_point.received";
@@ -49,6 +49,32 @@ const DURATION_BUCKETS: [f64; 14] = [
     0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
 ];
 
+/// Every metric's description, given to the recorder as `describe_*` calls.
+const DESCRIPTIONS: [(&str, &str); 7] = [
+    (RECEIVED, "Data points a receiver accepted."),
+    (
+        EXPORTED,
+        "Data points an uploader sent; with error.type, ones it failed to send after every retry.",
+    ),
+    (
+        DROPPED,
+        "Data points an uploader dropped before sending, because it fell behind or its queue was full.",
+    ),
+    (
+        RETRIES,
+        "Batches an uploader sent again after a failed attempt.",
+    ),
+    (
+        QUEUE_SIZE,
+        "Data points queued in an uploader, waiting to be sent.",
+    ),
+    (QUEUE_CAPACITY, "The most data points an uploader queues."),
+    (
+        SEND_DURATION,
+        "Seconds an uploader took to send one batch, retries included.",
+    ),
+];
+
 static METADATA: Metadata<'static> = Metadata::new(module_path!(), Level::INFO, None);
 
 /// A `metrics` recorder that reports as syphon metrics.
@@ -57,6 +83,8 @@ pub(crate) struct Telemetry {
     /// Every histogram observation so far. The registry's buckets only hold the
     /// samples since the last report.
     histograms: Mutex<HashMap<Key, Distribution>>,
+    /// Descriptions by metric name, from `describe_*`.
+    descriptions: Mutex<HashMap<String, Arc<str>>>,
     host: String,
 }
 
@@ -87,11 +115,16 @@ impl Telemetry {
     }
 
     fn with_host(host: String) -> Self {
-        Self {
+        let telemetry = Self {
             registry: Registry::atomic(),
             histograms: Mutex::default(),
+            descriptions: Mutex::default(),
             host,
+        };
+        for (name, description) in DESCRIPTIONS {
+            telemetry.describe_counter(name.into(), None, description.into());
         }
+        telemetry
     }
 
     pub(crate) fn counter(&self, name: &'static str, labels: &[(&'static str, &str)]) -> Counter {
@@ -113,19 +146,25 @@ impl Telemetry {
     /// Every series' current value, stamped `timestamp`.
     pub(crate) fn report(&self, timestamp: u64) -> Vec<Metric> {
         let mut out = Vec::new();
-        let metric = |path: String, tags: BTreeMap<String, String>, value: f64| Metric {
-            path,
+        let descriptions = self
+            .descriptions
+            .lock()
+            .expect("telemetry lock is never held across a panic");
+        let metric = |key: &Key, suffix: &str, tags, value, kind| Metric {
+            path: format!("{}{suffix}", key.name()),
             tags,
             value,
             timestamp,
+            kind,
+            description: descriptions.get(key.name()).cloned(),
         };
         self.registry.visit_counters(|key, counter| {
             let value = counter.load(Ordering::Relaxed).to_f64().unwrap_or(f64::MAX);
-            out.push(metric(key.name().to_owned(), self.tags(key), value));
+            out.push(metric(key, "", self.tags(key), value, Kind::Counter));
         });
         self.registry.visit_gauges(|key, gauge| {
             let value = f64::from_bits(gauge.load(Ordering::Relaxed));
-            out.push(metric(key.name().to_owned(), self.tags(key), value));
+            out.push(metric(key, "", self.tags(key), value, Kind::Gauge));
         });
         let mut histograms = self
             .histograms
@@ -145,22 +184,13 @@ impl Telemetry {
                     .map_or_else(|| "+Inf".to_owned(), ToString::to_string);
                 let mut tags = tags.clone();
                 tags.insert("le".to_owned(), le);
-                out.push(metric(
-                    format!("{}_bucket", key.name()),
-                    tags,
-                    cumulative.to_f64().unwrap_or(f64::MAX),
-                ));
+                let count = cumulative.to_f64().unwrap_or(f64::MAX);
+                out.push(metric(key, "_bucket", tags, count, Kind::Histogram));
             }
-            out.push(metric(
-                format!("{}_sum", key.name()),
-                tags.clone(),
-                distribution.sum,
-            ));
-            out.push(metric(
-                format!("{}_count", key.name()),
-                tags,
-                distribution.count.to_f64().unwrap_or(f64::MAX),
-            ));
+            let sum = distribution.sum;
+            out.push(metric(key, "_sum", tags.clone(), sum, Kind::Histogram));
+            let count = distribution.count.to_f64().unwrap_or(f64::MAX);
+            out.push(metric(key, "_count", tags, count, Kind::Histogram));
         }
         out
     }
@@ -184,11 +214,23 @@ fn key(name: &'static str, labels: &[(&'static str, &str)]) -> Key {
     )
 }
 
-/// Units and descriptions aren't carried: syphon metrics have neither.
+/// Descriptions are kept, whatever the kind; units aren't, as syphon metrics
+/// have none.
 impl Recorder for Telemetry {
-    fn describe_counter(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
-    fn describe_gauge(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
-    fn describe_histogram(&self, _: KeyName, _: Option<Unit>, _: SharedString) {}
+    fn describe_counter(&self, key: KeyName, _: Option<Unit>, description: SharedString) {
+        self.descriptions
+            .lock()
+            .expect("telemetry lock is never held across a panic")
+            .insert(key.as_str().to_owned(), Arc::from(description.as_ref()));
+    }
+
+    fn describe_gauge(&self, key: KeyName, unit: Option<Unit>, description: SharedString) {
+        self.describe_counter(key, unit, description);
+    }
+
+    fn describe_histogram(&self, key: KeyName, unit: Option<Unit>, description: SharedString) {
+        self.describe_counter(key, unit, description);
+    }
 
     fn register_counter(&self, key: &Key, _: &Metadata<'_>) -> Counter {
         Counter::from_arc(self.registry.get_or_create_counter(key, Arc::clone))
@@ -284,5 +326,30 @@ pub(crate) mod tests {
         )
         .expect("sum");
         assert!((sum - 20.203).abs() < 1e-9, "{sum}");
+    }
+
+    #[test]
+    fn series_carry_their_kind_and_description() {
+        let telemetry = telemetry();
+        telemetry.counter(RETRIES, &[]).increment(1);
+        telemetry.gauge(QUEUE_SIZE, &[]).set(1.0);
+        telemetry.histogram(SEND_DURATION, &[]).record(1.0);
+        let report = telemetry.report(0);
+        let find = |path: &str| {
+            report
+                .iter()
+                .find(|m| m.path == path)
+                .unwrap_or_else(|| panic!("no {path}"))
+        };
+        let retries = find(RETRIES);
+        assert_eq!(retries.kind, Kind::Counter);
+        assert_eq!(
+            retries.description.as_deref(),
+            Some("Batches an uploader sent again after a failed attempt.")
+        );
+        assert_eq!(find(QUEUE_SIZE).kind, Kind::Gauge);
+        let count = find(&format!("{SEND_DURATION}_count"));
+        assert_eq!(count.kind, Kind::Histogram);
+        assert!(count.description.is_some());
     }
 }

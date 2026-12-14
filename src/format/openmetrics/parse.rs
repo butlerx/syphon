@@ -11,7 +11,12 @@ use openmetrics_parser::{
 };
 
 use super::Format;
-use crate::{format::graphite::escape, metric::Metric};
+use std::sync::Arc;
+
+use crate::{
+    format::graphite::escape,
+    metric::{Kind, Metric},
+};
 
 /// Parse a whole exposition. OpenMetrics timestamps are in seconds, Prometheus
 /// text's in milliseconds; a sample without one is stamped `now`.
@@ -38,11 +43,13 @@ pub(crate) fn parse(text: &str, format: Format, now: u64) -> Result<Vec<Metric>,
 /// One sample value as `(suffix, extra tag, value)` triples.
 type Points = Vec<(&'static str, Option<(&'static str, String)>, f64)>;
 
+/// Every sample of every family, typed by its value and described by the
+/// family's `# HELP`.
 fn flatten<T: Clone, V: RenderableMetricValue + Clone>(
     exposition: MetricsExposition<T, V>,
     timestamp_scale: f64,
     now: u64,
-    points: fn(&V) -> Points,
+    points: fn(&V) -> (Kind, Points),
 ) -> Vec<Metric> {
     exposition
         .families
@@ -50,13 +57,16 @@ fn flatten<T: Clone, V: RenderableMetricValue + Clone>(
         .flat_map(|family| {
             let names = family.get_label_names().to_vec();
             let name = family.family_name.clone();
+            let description: Option<Arc<str>> =
+                (!family.help.is_empty()).then(|| family.help.as_str().into());
             family.into_iter_samples().flat_map(move |sample| {
                 let base = labels(&names, &sample);
                 let timestamp = sample
                     .timestamp
                     .and_then(|t| (t * timestamp_scale).to_u64())
                     .unwrap_or(now);
-                points(&sample.value)
+                let (kind, points) = points(&sample.value);
+                points
                     .into_iter()
                     .map(|(suffix, extra, value)| {
                         let mut tags = base.clone();
@@ -66,6 +76,8 @@ fn flatten<T: Clone, V: RenderableMetricValue + Clone>(
                             tags,
                             value,
                             timestamp,
+                            kind,
+                            description: description.clone(),
                         }
                     })
                     .collect::<Vec<_>>()
@@ -84,28 +96,30 @@ fn labels<V: RenderableMetricValue + Clone>(
     )
 }
 
-fn openmetrics_value(value: &OpenMetricsValue) -> Points {
+/// Gauge histograms, state sets and info have no syphon kind of their own:
+/// their series are gauges.
+fn openmetrics_value(value: &OpenMetricsValue) -> (Kind, Points) {
     match value {
-        OpenMetricsValue::Unknown(n)
-        | OpenMetricsValue::Gauge(n)
-        | OpenMetricsValue::StateSet(n) => {
-            vec![("", None, n.as_f64())]
+        OpenMetricsValue::Unknown(n) => (Kind::Unknown, vec![("", None, n.as_f64())]),
+        OpenMetricsValue::Gauge(n) | OpenMetricsValue::StateSet(n) => {
+            (Kind::Gauge, vec![("", None, n.as_f64())])
         }
-        OpenMetricsValue::Counter(c) => vec![("_total", None, c.value.as_f64())],
-        OpenMetricsValue::Histogram(h) => histogram(h, "_sum", "_count"),
-        OpenMetricsValue::GaugeHistogram(h) => histogram(h, "_gsum", "_gcount"),
-        OpenMetricsValue::Summary(s) => summary(s),
-        OpenMetricsValue::Info => vec![("_info", None, 1.0)],
+        OpenMetricsValue::Counter(c) => (Kind::Counter, vec![("_total", None, c.value.as_f64())]),
+        OpenMetricsValue::Histogram(h) => (Kind::Histogram, histogram(h, "_sum", "_count")),
+        OpenMetricsValue::GaugeHistogram(h) => (Kind::Gauge, histogram(h, "_gsum", "_gcount")),
+        OpenMetricsValue::Summary(s) => (Kind::Summary, summary(s)),
+        OpenMetricsValue::Info => (Kind::Gauge, vec![("_info", None, 1.0)]),
     }
 }
 
-fn prometheus_value(value: &PrometheusValue) -> Points {
+fn prometheus_value(value: &PrometheusValue) -> (Kind, Points) {
     match value {
-        PrometheusValue::Unknown(n) | PrometheusValue::Gauge(n) => vec![("", None, n.as_f64())],
+        PrometheusValue::Unknown(n) => (Kind::Unknown, vec![("", None, n.as_f64())]),
+        PrometheusValue::Gauge(n) => (Kind::Gauge, vec![("", None, n.as_f64())]),
         // Prometheus text names counters in full, `_total` included.
-        PrometheusValue::Counter(c) => vec![("", None, c.value.as_f64())],
-        PrometheusValue::Histogram(h) => histogram(h, "_sum", "_count"),
-        PrometheusValue::Summary(s) => summary(s),
+        PrometheusValue::Counter(c) => (Kind::Counter, vec![("", None, c.value.as_f64())]),
+        PrometheusValue::Histogram(h) => (Kind::Histogram, histogram(h, "_sum", "_count")),
+        PrometheusValue::Summary(s) => (Kind::Summary, summary(s)),
     }
 }
 
@@ -198,5 +212,39 @@ mod tests {
     #[test]
     fn rejects_garbage() {
         assert!(parse("not { metrics", Format::OpenMetrics, NOW).is_err());
+    }
+
+    #[test]
+    fn keeps_type_and_help() {
+        let text = "# HELP hits Requests served.\n\
+                    # TYPE hits counter\n\
+                    hits_total 3\n\
+                    # TYPE temp gauge\n\
+                    temp 21.5\n\
+                    # TYPE rpc histogram\n\
+                    rpc_bucket{le=\"+Inf\"} 1\n\
+                    rpc_sum 0.5\n\
+                    rpc_count 1\n\
+                    # EOF\n";
+        let mut kinds: Vec<_> = parse(text, Format::OpenMetrics, NOW)
+            .expect("parses")
+            .into_iter()
+            .map(|m| (m.path, m.kind, m.description))
+            .collect();
+        kinds.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            kinds,
+            [
+                (
+                    "hits_total".into(),
+                    Kind::Counter,
+                    Some("Requests served.".into())
+                ),
+                ("rpc_bucket".into(), Kind::Histogram, None),
+                ("rpc_count".into(), Kind::Histogram, None),
+                ("rpc_sum".into(), Kind::Histogram, None),
+                ("temp".into(), Kind::Gauge, None),
+            ]
+        );
     }
 }

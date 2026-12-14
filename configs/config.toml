@@ -90,7 +90,7 @@ enabled = false
 host    = "127.0.0.1"
 port    = 2005
 
-# OpenTelemetry metrics to a collector over OTLP/gRPC, sent as gauges.
+# OpenTelemetry metrics to a collector over OTLP/gRPC, typed where the source said.
 [[uploader.otlp]]
 enabled  = false
 endpoint = "http://127.0.0.1:4317"

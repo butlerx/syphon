@@ -4,10 +4,7 @@ use std::collections::BTreeMap;
 
 use prost::Message;
 
-use crate::{
-    format::{graphite::escape, proto::prometheus::WriteRequest},
-    metric::Metric,
-};
+use crate::{format::proto::prometheus::WriteRequest, metric::Metric};
 
 /// Why a body isn't a usable `WriteRequest`. Each message says what the sender
 /// should fix.
@@ -44,10 +41,10 @@ pub(crate) fn metrics(request: WriteRequest) -> impl Iterator<Item = Metric> {
             .labels
             .into_iter()
             .partition(|label| label.name == "__name__");
-        let path = names.into_iter().next().map(|label| escape(&label.value));
+        let path = names.into_iter().next().map(|label| label.value);
         let tags: BTreeMap<_, _> = labels
             .into_iter()
-            .map(|label| (escape(&label.name), escape(&label.value)))
+            .map(|label| (label.name, label.value))
             .collect();
         series
             .samples
@@ -116,7 +113,7 @@ mod tests {
             .expect("one usable sample");
         assert_eq!(
             crate::format::graphite::line(&m),
-            "up;job=node;path=%2Fa%20b 1 1700000000\n"
+            "up;job=node;path=/a%20b 1 1700000000\n"
         );
     }
 

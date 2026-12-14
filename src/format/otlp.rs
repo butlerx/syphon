@@ -24,10 +24,7 @@ use opentelemetry_proto::tonic::{
     resource::v1::Resource,
 };
 
-use crate::{
-    format::graphite::escape,
-    metric::{Kind, Metric},
-};
+use crate::metric::{Kind, Metric};
 
 /// `DataPointFlags.FLAG_NO_RECORDED_VALUE`: the point is a gap, not a value.
 const NO_RECORDED_VALUE: u32 = 1;
@@ -135,7 +132,7 @@ impl Series<'_> {
     ) -> Metric {
         let mut all = self.resource.clone();
         all.extend(tags(attributes));
-        all.extend(extra.map(|(k, v)| (k.to_owned(), escape(&v))));
+        all.extend(extra.map(|(k, v)| (k.to_owned(), v)));
         Metric {
             path: format!("{}{suffix}", self.name),
             tags: all,
@@ -241,7 +238,7 @@ fn tags(attributes: &[KeyValue]) -> Tags {
                 any_value::Value::DoubleValue(d) => d.to_string(),
                 _ => return None,
             };
-            Some((escape(&kv.key), escape(&value)))
+            Some((kv.key.clone(), value))
         })
         .collect()
 }
@@ -425,10 +422,10 @@ impl Group<'_> {
     }
 }
 
-/// A bucket bound or quantile tag: `0.5`, `+Inf`, or `+Inf` escaped as `%2BInf`.
+/// A bucket bound or quantile tag: `0.5`, `+Inf`.
 fn parse_bound(text: &str) -> Option<f64> {
     match text {
-        "+Inf" | "%2BInf" => Some(f64::INFINITY),
+        "+Inf" => Some(f64::INFINITY),
         "-Inf" => Some(f64::NEG_INFINITY),
         text => text.parse().ok(),
     }
@@ -519,7 +516,7 @@ mod tests {
         };
         assert_eq!(
             lines(&from_request(request(vec![sum]), NOW)),
-            ["http.requests;env=dev;route=%2Fa;service.name=api 7 1600000000\n"]
+            ["http.requests;env=dev;route=/a;service.name=api 7 1600000000\n"]
         );
     }
 
@@ -542,7 +539,7 @@ mod tests {
         assert_eq!(
             lines(&from_request(request(vec![histogram]), NOW)),
             [
-                format!("latency_bucket;env=prod;le=%2BInf;service.name=api 6 {NOW}\n"),
+                format!("latency_bucket;env=prod;le=+Inf;service.name=api 6 {NOW}\n"),
                 format!("latency_bucket;env=prod;le=0.1;service.name=api 1 {NOW}\n"),
                 format!("latency_bucket;env=prod;le=1;service.name=api 3 {NOW}\n"),
                 format!("latency_count;env=prod;service.name=api 6 {NOW}\n"),
@@ -562,6 +559,18 @@ mod tests {
         };
         let back = from_request(to_request([&metric]), NOW);
         assert_eq!(lines(&back), ["a.b;k=v;service.name=syphon 2.5 42\n"]);
+    }
+
+    #[test]
+    fn tags_round_trip_unescaped() {
+        let metric = Metric {
+            path: "a".into(),
+            tags: [("route".to_owned(), "/a b".to_owned())].into(),
+            ..Metric::default()
+        };
+        let back = from_request(to_request([&metric]), NOW);
+        let back = from_request(to_request(&back), NOW);
+        assert_eq!(back[0].tags["route"], "/a b");
     }
 
     fn kinds(metrics: &[Metric]) -> Vec<(String, Kind, Option<&str>)> {

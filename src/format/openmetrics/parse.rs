@@ -13,10 +13,7 @@ use openmetrics_parser::{
 use super::Format;
 use std::sync::Arc;
 
-use crate::{
-    format::graphite::escape,
-    metric::{Kind, Metric},
-};
+use crate::metric::{Kind, Metric};
 
 /// Parse a whole exposition. OpenMetrics timestamps are in seconds, Prometheus
 /// text's in milliseconds; a sample without one is stamped `now`.
@@ -70,7 +67,7 @@ fn flatten<T: Clone, V: RenderableMetricValue + Clone>(
                     .into_iter()
                     .map(|(suffix, extra, value)| {
                         let mut tags = base.clone();
-                        tags.extend(extra.map(|(k, v)| (k.to_owned(), escape(&v))));
+                        tags.extend(extra.map(|(k, v)| (k.to_owned(), v)));
                         Metric {
                             path: format!("{name}{suffix}"),
                             tags,
@@ -91,8 +88,8 @@ fn labels<V: RenderableMetricValue + Clone>(
     sample: &Sample<V>,
 ) -> BTreeMap<String, String> {
     sample.get_labelset().map_or_else(
-        |_| names.iter().map(|n| (escape(n), String::new())).collect(),
-        |set| set.iter().map(|(k, v)| (escape(k), escape(v))).collect(),
+        |_| names.iter().map(|n| (n.clone(), String::new())).collect(),
+        |set| set.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
     )
 }
 
@@ -185,7 +182,7 @@ mod tests {
         assert_eq!(
             lines(text, Format::OpenMetrics),
             [
-                "http_requests_total;code=200;path=%2Fa 10 1600000000\n".to_owned(),
+                "http_requests_total;code=200;path=/a 10 1600000000\n".to_owned(),
                 format!("temp 21.5 {NOW}\n"),
             ]
         );
@@ -201,7 +198,7 @@ mod tests {
         assert_eq!(
             lines(text, Format::Prometheus),
             [
-                "rpc_bucket;le=%2BInf 5 1600000000\n",
+                "rpc_bucket;le=+Inf 5 1600000000\n",
                 "rpc_bucket;le=0.5 3 1600000000\n",
                 "rpc_count 5 1600000000\n",
                 "rpc_sum 2.5 1600000000\n",

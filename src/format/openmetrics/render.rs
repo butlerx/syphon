@@ -47,11 +47,6 @@ fn line(out: &mut String, metric_name: &str, metric: &Metric, timestamp: Option<
                 }
                 out.push_str(&name(key, Name::Label));
                 out.push_str("=\"");
-                // Escaped on the way in, `+Inf` must be plain to parse as a bound.
-                let value = match (key.as_str(), value.as_str()) {
-                    ("le" | "quantile", "%2BInf") => "+Inf",
-                    _ => value,
-                };
                 escape_value(out, value);
                 out.push('"');
             });
@@ -103,7 +98,7 @@ impl<'a> Sample<'a> {
             .iter()
             .find_map(|tag| metric.tags.get(*tag))
             .map(|b| match b.as_str() {
-                "+Inf" | "%2BInf" => f64::INFINITY,
+                "+Inf" => f64::INFINITY,
                 "-Inf" => f64::NEG_INFINITY,
                 b => b.parse().unwrap_or(f64::NAN),
             });
@@ -342,12 +337,5 @@ mod tests {
                 "rpc_sum{job=\"b\"} 9",
             ]
         );
-    }
-
-    #[test]
-    fn escaped_infinite_bounds_are_written_plainly() {
-        let m = typed("rpc_bucket", &[("le", "%2BInf")], 3.0, Kind::Histogram);
-        let text = exposition([&m], Format::Prometheus, Timestamps::Omit);
-        assert!(text.ends_with("rpc_bucket{le=\"+Inf\"} 3\n"), "{text}");
     }
 }

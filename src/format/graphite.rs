@@ -6,13 +6,14 @@ use std::{collections::BTreeMap, fmt::Write, sync::Arc};
 use crate::metric::Metric;
 
 /// The series name with its tags, as graphite and carbon-clickhouse expect:
-/// `path;key=value;key=value`.
+/// `path;key=value;key=value`. Tags are stored as they arrived, so anything
+/// graphite's syntax can't hold is percent-encoded here: see [`escape`].
 pub(crate) fn series(metric: &Metric) -> String {
     metric
         .tags
         .iter()
-        .fold(metric.path.clone(), |series, (key, value)| {
-            series + ";" + key + "=" + value
+        .fold(escape(&metric.path, Part::Path), |series, (key, value)| {
+            series + ";" + &escape(key, Part::TagName) + "=" + &escape(value, Part::TagValue)
         })
 }
 
@@ -68,15 +69,30 @@ fn parse_series(series: &str) -> Option<(&str, BTreeMap<String, String>)> {
     Some((path, tags))
 }
 
-/// Percent-encode everything outside RFC 3986's unreserved set, as the Go version
-/// did, so a tag from another format can't break graphite's `;` and `=` syntax.
-pub(crate) fn escape(text: &str) -> String {
-    text.bytes()
-        .fold(String::with_capacity(text.len()), |mut out, byte| {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-                out.push(char::from(byte));
+/// Which part of a series a string is, each with its own forbidden characters.
+#[derive(Clone, Copy)]
+pub(crate) enum Part {
+    Path,
+    TagName,
+    TagValue,
+}
+
+/// Percent-encode only what graphite's syntax forbids, so valid graphite passes
+/// through unchanged: whitespace and `;` anywhere, `!`, `^` and `=` in a tag
+/// name, and `~` at the start of a tag value.
+pub(crate) fn escape(text: &str, part: Part) -> String {
+    text.char_indices()
+        .fold(String::with_capacity(text.len()), |mut out, (i, c)| {
+            let forbidden = c.is_whitespace()
+                || c == ';'
+                || matches!((part, c), (Part::TagName, '!' | '^' | '='))
+                || matches!((part, c, i), (Part::TagValue, '~', 0));
+            if forbidden {
+                for b in c.encode_utf8(&mut [0; 4]).bytes() {
+                    write!(out, "%{b:02X}").expect("writing to a String never fails");
+                }
             } else {
-                write!(out, "%{byte:02X}").expect("writing to a String never fails");
+                out.push(c);
             }
             out
         })
@@ -149,8 +165,11 @@ mod tests {
     }
 
     #[test]
-    fn escape_keeps_unreserved() {
-        assert_eq!(escape("a-b_c.d~E9"), "a-b_c.d~E9");
-        assert_eq!(escape("a;b=c"), "a%3Bb%3Dc");
+    fn escape_encodes_only_what_graphite_forbids() {
+        assert_eq!(escape("a-b_c.d~E9", Part::TagValue), "a-b_c.d~E9");
+        assert_eq!(escape("a;b=c", Part::TagName), "a%3Bb%3Dc");
+        assert_eq!(escape("/a b=c", Part::TagValue), "/a%20b=c");
+        assert_eq!(escape("~a~", Part::TagValue), "%7Ea~");
+        assert_eq!(escape("a.b:c/d", Part::Path), "a.b:c/d");
     }
 }

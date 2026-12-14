@@ -7,27 +7,60 @@
 > Versatile metrics processor, proxy and forwarder
 
 syphon accepts graphite, Prometheus, OpenTelemetry, OpenMetrics and StatsD
-metrics traffic and routes it on, translating between them. Every
-uploader sees every metric and sends on the ones whose path matches its pattern,
-so one stream can fan out to several backends.
+metrics and routes them on, translating between formats. Use it to relay
+graphite to several backends, bridge Prometheus remote write or OTLP into
+graphite, or turn StatsD into a Prometheus scrape endpoint. It reports its own
+throughput, retries and drops as [internal metrics](#internal-metrics).
 
-| Receivers | Uploaders |
+## Quick start
+
+```sh
+cargo install syphon
+syphon --print > config.toml
+syphon --config config.toml
+```
+
+With the default config, syphon listens for graphite plaintext on
+`127.0.0.1:2003` (TCP and UDP) and appends every metric to
+`metrics_received.txt`. Send it one:
+
+```sh
+echo "app.requests 42 $(date +%s)" | nc -q0 127.0.0.1 2003
+cat metrics_received.txt
+```
+
+Then turn on the receivers you need and swap the file uploader for real
+destinations. See [Recipes](#recipes).
+
+## What it speaks
+
+Each receiver and uploader is a section in the config file. Receivers are off
+unless noted; every uploader table can be repeated.
+
+| Receiver | Section | Default listen |
+|---|---|---|
+| Graphite plaintext, TCP | `[tcp]` | `127.0.0.1:2003` (on) |
+| Graphite plaintext, UDP; or promiscuous copy of another process's port (Linux) | `[udp]` | `127.0.0.1:2003` (on) |
+| Prometheus remote write | `[prometheus]` | `127.0.0.1:2006`, path `/write` |
+| OpenTelemetry OTLP, gRPC and HTTP | `[otlp]` | `127.0.0.1:4317`, `127.0.0.1:4318` |
+| OpenMetrics or Prometheus text, POST or PUT | `[openmetrics]` | `127.0.0.1:2007` |
+| StatsD and DogStatsD, UDP, aggregated per interval | `[statsd]` | `127.0.0.1:8125` |
+| A file of graphite lines, read once at start-up | `[file]` | — |
+
+| Uploader | Section |
 |---|---|
-| Graphite plaintext over TCP and UDP | Graphite plaintext over TCP and UDP |
-| Promiscuous UDP: copy traffic sent to a port another process owns (Linux) | [carbon-clickhouse](https://github.com/go-graphite/carbon-clickhouse) gRPC |
-| OpenTelemetry OTLP over gRPC and HTTP | OpenTelemetry OTLP over gRPC |
-| OpenMetrics or Prometheus text, pushed over HTTP | OpenMetrics or Prometheus text, pushed over HTTP (e.g. a Pushgateway) |
-| Prometheus remote write | A `/metrics` endpoint for Prometheus to scrape |
-| StatsD and DogStatsD over UDP, aggregated per interval | StatsD over UDP, with DogStatsD tags |
-| A file, read once at start-up | Append to a file |
+| Graphite plaintext, TCP | `[[uploader.tcp]]` |
+| Graphite plaintext, UDP | `[[uploader.udp]]` |
+| [carbon-clickhouse](https://github.com/go-graphite/carbon-clickhouse) gRPC | `[[uploader.grpc]]` |
+| OpenTelemetry OTLP, gRPC | `[[uploader.otlp]]` |
+| OpenMetrics or Prometheus text, pushed (e.g. a Pushgateway) | `[[uploader.openmetrics]]` |
+| A `/metrics` endpoint for Prometheus to scrape | `[[uploader.exporter]]` |
+| StatsD over UDP, with DogStatsD tags | `[[uploader.statsd]]` |
+| Append graphite lines to a file | `[[uploader.file]]` |
 
-An uploader gives each send 10 seconds. A failed send is retried twice, after
-200ms and then 400ms, before the batch is dropped. Meanwhile new metrics queue,
-up to `[uploader] buffer` (100,000) per uploader; past that the oldest are
-dropped.
-
-It also reports its own metrics, through any uploader: see
-[Internal metrics](#internal-metrics).
+Every uploader sees every metric and sends the ones whose path matches its
+`pattern` regex (default: everything), so one stream can fan out to several
+backends.
 
 ## Install
 
@@ -37,15 +70,18 @@ From crates.io:
 cargo install syphon
 ```
 
-Or download a binary for Linux or macOS from the
-[releases page](https://github.com/butlerx/syphon/releases).
+Or download a binary for Linux (x86_64, aarch64) or macOS (Intel, Apple
+silicon) from the [releases page](https://github.com/butlerx/syphon/releases).
 
-Or build the container image:
+Or build the container image. It uses the default config, listening on every
+interface:
 
 ```sh
 docker build -t syphon .
 docker run -p 2003:2003 -p 2003:2003/udp syphon
 ```
+
+To use your own config, mount it over `/etc/syphon/config.toml`.
 
 ## Usage
 
@@ -64,38 +100,117 @@ Options:
   -V, --version          Print version
 ```
 
-`syphon --print > config.toml` writes a starting config. On SIGTERM or Ctrl-C,
-syphon stops receiving, sends what's queued, then exits.
+On SIGTERM or Ctrl-C, syphon stops receiving, sends what's queued, then exits.
+It waits at most `shutdown-timeout` (25s).
 
-## Configuration
+## Recipes
 
-Every section is optional. [`configs/config.toml`](configs/config.toml) shows the
-defaults with comments.
+Each recipe is a complete config. A section left out keeps its default, except
+uploaders: a file that lists any uploader gets only those.
+`syphon --print` shows all of them with comments, and
+[`configs/config.toml`](configs/config.toml) is the same file.
+
+### Relay graphite to several backends
 
 ```toml
-[metric]
-interval = "1m"
-
 [tcp]
 listen = "0.0.0.0:2003"
 
 [udp]
 listen = "0.0.0.0:2003"
-mode   = "normal"           # "promiscuous": Linux only, needs CAP_NET_RAW
-
-[prometheus]
-enabled = true
-listen  = "0.0.0.0:2006"    # remote_write url: http://<host>:2006/write
 
 [[uploader.tcp]]
-host    = "carbon.internal"
+enabled = true
+host    = "carbon-a.internal"
 port    = 2003
 
 [[uploader.grpc]]
+enabled = true
 host    = "clickhouse.internal"
 port    = 2005
-pattern = "^app\\."         # regex on the metric path
+pattern = "^app\\."         # only app.* goes to ClickHouse
 ```
+
+### Prometheus remote write into graphite
+
+```toml
+[prometheus]
+enabled = true
+listen  = "0.0.0.0:2006"
+
+[[uploader.tcp]]
+enabled = true
+host    = "carbon.internal"
+port    = 2003
+```
+
+In Prometheus:
+
+```yaml
+remote_write:
+  - url: http://syphon:2006/write
+```
+
+`__name__` becomes the graphite path and the other labels become tags.
+
+### StatsD and OTLP in, Prometheus scrape out
+
+```toml
+[statsd]
+enabled = true
+listen  = "0.0.0.0:8125"
+
+[otlp]
+enabled     = true
+grpc-listen = "0.0.0.0:4317"
+http-listen = "0.0.0.0:4318"
+
+[[uploader.exporter]]
+enabled = true
+listen  = "0.0.0.0:9464"     # scrape http://syphon:9464/metrics
+```
+
+Point an SDK or collector's OTLP exporter at `grpc://syphon:4317` or
+`http://syphon:4318`.
+
+### Snoop on a carbon relay's port
+
+```toml
+[udp]
+listen = "0.0.0.0:2003"
+mode   = "promiscuous"
+```
+
+syphon doesn't bind the port. It reads a raw socket and copies every UDP packet
+addressed to it, so it can sit beside a carbon relay that already owns port
+2003. It needs Linux and `CAP_NET_RAW`:
+
+```sh
+sudo setcap cap_net_raw+ep "$(command -v syphon)"
+```
+
+## Configuration
+
+### Delivery
+
+An uploader gives each send 10 seconds. A failed send is retried twice, after
+200ms and then 400ms, before the batch is dropped. Meanwhile new metrics queue,
+up to `[uploader] buffer` (100,000) per uploader; past that the oldest are
+dropped. Drops and failures show up in the [internal metrics](#internal-metrics).
+
+### Environment variables
+
+`SYPHON_` variables override single values from the config file. Join the key
+path with `__`, and write dashes as underscores:
+
+```sh
+SYPHON_UDP__LISTEN=0.0.0.0:2003
+SYPHON_SHUTDOWN_TIMEOUT=10s
+SYPHON_OTLP__GRPC_LISTEN=0.0.0.0:4317
+```
+
+An unknown `SYPHON_` key or an invalid value stops syphon at start-up.
+Uploaders are lists, so they can only be set in the file.
 
 ### Internal metrics
 
@@ -127,38 +242,17 @@ listen = "0.0.0.0:9090"     # syphon_uploader_data_point_exported{...} on /metri
 Each has a description. Prometheus and OpenMetrics output write the dots as
 underscores and add `_total` to counters, with `# HELP` and `# TYPE` lines.
 
-### Environment variables
-
-`SYPHON_` variables override single values from the config file. Join the key
-path with `__`, and write dashes as underscores:
-
-```sh
-SYPHON_UDP__LISTEN=0.0.0.0:2003
-SYPHON_SHUTDOWN_TIMEOUT=10s
-SYPHON_OTLP__GRPC_LISTEN=0.0.0.0:4317
-```
-
-An unknown `SYPHON_` key or an invalid value stops syphon at start-up.
-Uploaders are lists, so they can only be set in the file.
-
-### Prometheus
-
-Point Prometheus's `remote_write` at the receiver. `__name__` becomes the
-graphite path and the other labels become tags, percent-encoded so they can't
-break graphite syntax:
-
-```yaml
-remote_write:
-  - url: http://syphon:2006/write
-```
+## How formats map
 
 ### Naming across formats
 
 Graphite paths and tags are the common form. Histograms and summaries from
 OTLP, OpenMetrics and Prometheus use Prometheus suffixes (`_bucket` with an `le`
 tag, `_sum`, `_count`, a `quantile` tag), so a series looks the same whichever
-way it arrived. Tag values are percent-encoded where they'd break graphite's
-`;` and `=` syntax. Going out to OpenMetrics, characters a metric name can't
+way it arrived. Tags are kept as they arrived and passed on unchanged to
+OTLP, OpenMetrics and Prometheus. Only graphite output percent-encodes, and only
+what its syntax forbids: whitespace and `;` anywhere, `!` `^` `=` in a tag
+name, and a leading `~` in a tag value. `route=/a` stays `route=/a`. Going out to OpenMetrics, characters a metric name can't
 hold become `_`: `app.requests` is served as `app_requests`.
 
 ### Types and descriptions
@@ -182,9 +276,7 @@ carry no types.
 
 ### OpenTelemetry
 
-Point an SDK or collector's OTLP exporter at the receiver
-(`grpc://syphon:4317` or `http://syphon:4318`). Resource and data point
-attributes become tags. The OTLP uploader sends every metric as a gauge from a
+Resource and data point attributes become tags. The OTLP uploader sends from a
 `service.name=syphon` resource.
 
 ### StatsD
@@ -194,16 +286,6 @@ their last value (and keep it), sets their distinct count, and timers,
 histograms and distributions `.count`, `.sum`, `.mean`, `.lower`, `.upper`,
 `.median` and `.p<N>` for each configured percentile. DogStatsD `#tags`
 become tags.
-
-### Promiscuous UDP
-
-With `mode = "promiscuous"` syphon doesn't bind the port. It reads a raw socket
-and copies every UDP packet addressed to it, so it can sit beside a carbon relay
-that already owns port 2003. It needs Linux and `CAP_NET_RAW`:
-
-```sh
-sudo setcap cap_net_raw+ep "$(command -v syphon)"
-```
 
 ## Development
 

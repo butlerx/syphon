@@ -5,8 +5,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::format::graphite::escape;
-
 pub(crate) type Tags = BTreeMap<String, String>;
 
 /// One series: a name and its tags.
@@ -79,8 +77,8 @@ pub(crate) fn parse(line: &str) -> Option<Sample<'_>> {
 /// A DogStatsD tag: `key:value`, or a bare `key` which becomes `key=true`.
 fn tag(raw: &str) -> (String, String) {
     raw.split_once(':').map_or_else(
-        || (escape(raw), "true".to_owned()),
-        |(k, v)| (escape(k), escape(v)),
+        || (raw.to_owned(), "true".to_owned()),
+        |(k, v)| (k.to_owned(), v.to_owned()),
     )
 }
 

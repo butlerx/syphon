@@ -22,6 +22,7 @@ axum                = { version = "0.8", default-features = false, features = ["
 cadence             = "1"
 clap                = { version = "4", features = ["derive"] }
 config              = { version = "0.15", default-features = false, features = ["convert-case", "toml"] }
+educe               = { version = "0.8", default-features = false, features = ["Default"] }
 futures-util        = { version = "0.3", default-features = false }
 gethostname         = "1"
 jiff                = { version = "0.2", default-features = false, features = ["std"] }

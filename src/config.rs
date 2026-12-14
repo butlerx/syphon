@@ -6,13 +6,16 @@
 
 mod duration;
 mod load;
+mod metric;
 mod receiver;
 mod uploader;
 
 use std::time::Duration;
 
+use educe::Educe;
 use serde::{Deserialize, Serialize};
 
+pub use metric::Metric;
 pub use receiver::{
     FileReceiver, OpenMetricsReceiver, OtlpReceiver, PrometheusReceiver, StatsdReceiver,
     TcpReceiver, UdpMode, UdpReceiver,
@@ -23,12 +26,14 @@ pub use uploader::{NetUploader, TextFormat, Uploaders};
 pub const DEFAULT_CONFIG: &str = include_str!("../configs/config.toml");
 
 /// The whole configuration file.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, Educe)]
+#[educe(Default)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Config {
     /// After a shutdown signal, how long receivers and uploaders get to finish
     /// before syphon exits anyway. Keep it under the orchestrator's kill deadline.
     #[serde(with = "duration")]
+    #[educe(Default = Duration::from_secs(25))]
     pub shutdown_timeout: Duration,
     /// Syphon's own throughput counters.
     pub metric: Metric,
@@ -48,47 +53,6 @@ pub struct Config {
     pub statsd: StatsdReceiver,
     /// Where metrics are sent.
     pub uploader: Uploaders,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            shutdown_timeout: Duration::from_secs(25),
-            metric: Metric::default(),
-            file: FileReceiver::default(),
-            udp: UdpReceiver::default(),
-            tcp: TcpReceiver::default(),
-            prometheus: PrometheusReceiver::default(),
-            otlp: OtlpReceiver::default(),
-            openmetrics: OpenMetricsReceiver::default(),
-            statsd: StatsdReceiver::default(),
-            uploader: Uploaders::default(),
-        }
-    }
-}
-
-/// Where and how often syphon reports its own counters.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Metric {
-    /// `local` (or empty) feeds them through the uploaders like any other metric.
-    /// `tcp://host:port` or `udp://host:port` sends them to that carbon endpoint only.
-    pub endpoint: String,
-    /// How often counters are reported, e.g. `1m0s` or `30s`.
-    #[serde(with = "duration")]
-    pub interval: Duration,
-    /// Prefix for every internal metric. `{host}` is replaced with the hostname.
-    pub prefix: String,
-}
-
-impl Default for Metric {
-    fn default() -> Self {
-        Self {
-            endpoint: "local".into(),
-            interval: Duration::from_secs(60),
-            prefix: "syphon.{host}".into(),
-        }
-    }
 }
 
 #[cfg(test)]
